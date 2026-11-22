@@ -37,7 +37,7 @@ pytest emg2qwerty/tests/data_test.py -k windowed   # one test by name
 pre-commit run --all-files               # lint/format/typecheck (ufmt+black, flake8, mypy, ruff)
 ```
 
-CI (`.github/workflows/testing.yml`) runs exactly `pre-commit run --all-files` then `pytest`, but builds its environment from `environment.yml` (Python 3.10, older pins), so it can differ from the local uv env. A pre-commit hook blocks direct commits to `main`.
+CI (`.github/workflows/testing.yml`) runs `pre-commit run --all-files` then `pytest`, in a uv env built from `requirements.txt` (Python 3.12, CPU-only torch). CI skips the `no-commit-to-branch` hook via `SKIP`, since it would fail every run on `main`. A pre-commit hook blocks direct commits to `main`.
 
 Training / evaluation all go through one Hydra entrypoint:
 

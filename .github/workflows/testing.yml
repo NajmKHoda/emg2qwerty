@@ -1,4 +1,4 @@
-name: Python Package using Conda
+name: Python Package using uv
 
 on: [push]
 
@@ -9,31 +9,27 @@ jobs:
       max-parallel: 5
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-    - name: Setup Conda
-      uses: conda-incubator/setup-miniconda@v3.0.4
+    - name: Setup uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       with:
-        auto-update-conda: true
-        python-version: "3.10"
-        miniconda-version: "latest"
-        activate-environment: emg2qwerty
-        environment-file: environment.yml
+        version: "0.13.5"
+        python-version: "3.12"
+        activate-environment: true
+
+    - name: Install dependencies
+      # Runners have no GPU, so skip the multi-GB CUDA build of torch
+      run: uv pip install --torch-backend cpu -r requirements.txt
 
     - name: Install local package
-      shell: bash -el {0}
-      run: |
-        conda activate emg2qwerty
-        pip install -e .
+      run: uv pip install -e .
 
     - name: Run pre-commit checks
-      shell: bash -el {0}
-      run: |
-        conda activate emg2qwerty
-        pre-commit run --all-files
+      env:
+        # Guards local commits, and would fail every CI run on main
+        SKIP: no-commit-to-branch
+      run: pre-commit run --all-files --show-diff-on-failure
 
     - name: Run tests
-      shell: bash -el {0}
-      run: |
-        conda activate emg2qwerty
-        pytest
+      run: pytest
