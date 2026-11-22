@@ -20,7 +20,7 @@ trainer:
   accelerator: gpu
   devices: 1
   num_nodes: 1
-  max_epochs: 150
+  max_epochs: 60
   default_root_dir: ${hydra:runtime.output_dir}
 
 callbacks:
@@ -37,10 +37,13 @@ dataset:
 
 hydra:
   run:
-    dir: logs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+    # Group runs by selected model config, e.g. logs/arch/tds_conv_ctc/<datetime>
+    dir: logs/arch/${hydra:runtime.choices.model}/${now:%Y-%m-%d_%H-%M-%S}
   sweep:
-    dir: ${hydra.run.dir}
-    subdir: job${hydra.job.num}_${hydra.job.override_dirname}
+    # sweep.dir is resolved once, before any job's config exists, so it cannot
+    # use ${hydra:runtime.choices.model}; the per-job subdir can.
+    dir: logs/arch/sweeps/${now:%Y-%m-%d_%H-%M-%S}
+    subdir: ${hydra:runtime.choices.model}/job${hydra.job.num}_${hydra.job.override_dirname}
   output_subdir: hydra_configs
   job:
     name: emg2qwerty
