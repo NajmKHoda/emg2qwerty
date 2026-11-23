@@ -57,8 +57,10 @@ Any config value is overridable on the CLI (e.g. `batch_size=16 module.mlp_featu
 
 Run outputs are grouped by the selected `model` config (`hydra.run`/`hydra.sweep` in `config/base.yaml`):
 
-- Single run: `logs/arch/<model>/<YYYY-MM-DD_HH-MM-SS>/`
+- Single run: `logs/arch/<model>/<YYYY-MM-DD_HH-MM-SS>_<tag>/`
 - Sweep: `logs/arch/sweeps/<YYYY-MM-DD_HH-MM-SS>/<model>/job<N>_<overrides>/`, with `submitit_logs/` and `multirun.yaml` at the sweep root
+
+`tag` (default `default`) is a free-text label for the run's purpose. Experimental variants live in `config/experiment/` (`# @package _global_`, each sets its own `tag` and does `override /model: ...`) and are selected with `+experiment=<name>`, so the variant shows up in the run's `overrides.yaml`. Keep `config/model/*.yaml` to the architecture alone; put training-recipe changes such as gradient clipping in an experiment config.
 
 Each run dir holds `checkpoints/` (best by `val/CER`, plus `last.ckpt`), `hydra_configs/` (resolved config and CLI overrides), `lightning_logs/version_0/` (TensorBoard events for every logged metric), and `emg2qwerty.log`; view with `tensorboard --logdir logs`. `hydra.sweep.dir` is resolved before any job config exists, so it (and the launcher's `submitit_folder`, which points at it) must not use `${hydra:runtime.choices.*}`; only the per-job `subdir` can. `train.py` auto-resumes from the newest `*.ckpt` in the run's `checkpoints/` dir, so reusing a fixed `hydra.run.dir` silently resumes rather than starting fresh.
 

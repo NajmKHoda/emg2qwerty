@@ -278,3 +278,27 @@ class TDSConvEncoder(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         return self.tds_conv_blocks(inputs)  # (T, N, num_features)
+
+
+class LSTMEncoder(nn.Module):
+    """A thin wrapper around `nn.LSTM` that returns only the per-timestep
+    outputs of the final layer, discarding the ``(h_n, c_n)`` state tuple so
+    it can be used inside `nn.Sequential`.
+
+    Args:
+        num_features (int): ``input_size`` for the LSTM.
+        hidden_size (int): Number of hidden features per LSTM layer.
+        num_layers (int): Number of stacked LSTM layers.
+    """
+
+    def __init__(self, num_features: int, hidden_size: int, num_layers: int) -> None:
+        super().__init__()
+        self.lstm = nn.LSTM(
+            input_size=num_features,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+        )
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        outputs, _ = self.lstm(inputs)  # (T, N, num_features) -> (T, N, hidden)
+        return outputs
