@@ -327,7 +327,9 @@ class LSTMCTCModule(CTCModule):
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
-        lstm_out_features = 2*lstm_hidden_features if bidirectional_lstm else lstm_hidden_features
+        lstm_out_features = (
+            2 * lstm_hidden_features if bidirectional_lstm else lstm_hidden_features
+        )
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -351,8 +353,7 @@ class LSTMCTCModule(CTCModule):
             ),
             # (T, N, lstm_hidden_features)
             nn.Linear(
-                in_features=lstm_out_features,
-                out_features=charset().num_classes
+                in_features=lstm_out_features, out_features=charset().num_classes
             ),
             nn.LogSoftmax(dim=-1),
         )

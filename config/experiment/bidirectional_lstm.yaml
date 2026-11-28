@@ -9,7 +9,7 @@ trainer:
   gradient_clip_val: 1.0
 optimizer:
   lr: 2e-3
-module: 
+module:
   bidirectional_lstm: true
   # Keeps number of parameters approx. the same
-  lstm_hidden_features: 299 
+  lstm_hidden_features: 299

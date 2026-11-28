@@ -60,9 +60,7 @@ def binary_search_hidden(config: DictConfig, target: int) -> int:
 @click.argument("overrides", nargs=-1, type=click.UNPROCESSED)
 def main(overrides: tuple[str, ...]) -> None:
     with initialize_config_dir(config_dir=str(CONFIG_DIR), version_base=None):
-        config = compose(
-            config_name="base", overrides=["model=lstm_ctc", *overrides]
-        )
+        config = compose(config_name="base", overrides=["model=lstm_ctc", *overrides])
 
     uni_hidden = config.module.lstm_hidden_features
     target = count_params(config, False, uni_hidden)

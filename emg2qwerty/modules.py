@@ -291,7 +291,9 @@ class LSTMEncoder(nn.Module):
         num_layers (int): Number of stacked LSTM layers.
     """
 
-    def __init__(self, num_features: int, hidden_size: int, bidirectional: bool, num_layers: int) -> None:
+    def __init__(
+        self, num_features: int, hidden_size: int, bidirectional: bool, num_layers: int
+    ) -> None:
         super().__init__()
         self.lstm = nn.LSTM(
             input_size=num_features,
