@@ -317,6 +317,7 @@ class LSTMCTCModule(CTCModule):
         mlp_features: Sequence[int],
         lstm_layers: int,
         lstm_hidden_features: int,
+        bidirectional_lstm: bool,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
@@ -326,6 +327,7 @@ class LSTMCTCModule(CTCModule):
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
+        lstm_out_features = 2*lstm_hidden_features if bidirectional_lstm else lstm_hidden_features
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -340,12 +342,17 @@ class LSTMCTCModule(CTCModule):
             ),
             # (T, N, num_features)
             nn.Flatten(start_dim=2),
+            # (T, N, lstm_out_features)
             LSTMEncoder(
                 num_features=num_features,
                 hidden_size=lstm_hidden_features,
+                bidirectional=bidirectional_lstm,
                 num_layers=lstm_layers,
             ),
             # (T, N, lstm_hidden_features)
-            nn.Linear(lstm_hidden_features, charset().num_classes),
+            nn.Linear(
+                in_features=lstm_out_features,
+                out_features=charset().num_classes
+            ),
             nn.LogSoftmax(dim=-1),
         )

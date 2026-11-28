@@ -5,6 +5,7 @@ module:
   mlp_features: [384]
   lstm_layers: 2
   lstm_hidden_features: 512
+  bidirectional_lstm: false
 
 datamodule:
   _target_: emg2qwerty.lightning.WindowedEMGDataModule
