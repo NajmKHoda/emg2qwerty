@@ -15,6 +15,7 @@ train: True  # Whether to train or only run validation and test
 checkpoint: null  # Optional path to checkpoint file
 monitor_metric: val/CER
 monitor_mode: min
+tag: default  # Short label for the run's purpose; appended to the run dir name
 
 trainer:
   accelerator: gpu
@@ -37,11 +38,13 @@ dataset:
 
 hydra:
   run:
-    # Group runs by selected model config, e.g. logs/arch/tds_conv_ctc/<datetime>
-    dir: logs/arch/${hydra:runtime.choices.model}/${now:%Y-%m-%d_%H-%M-%S}
+    # Group runs by selected model config and label them by purpose,
+    # e.g. logs/arch/tds_conv_ctc/<datetime>_<tag>
+    dir: logs/arch/${hydra:runtime.choices.model}/${now:%Y-%m-%d_%H-%M-%S}_${tag}
   sweep:
     # sweep.dir is resolved once, before any job's config exists, so it cannot
-    # use ${hydra:runtime.choices.model}; the per-job subdir can.
+    # use ${hydra:runtime.choices.model} (nor ${tag}, which jobs may override);
+    # the per-job subdir can, and override_dirname already includes tag=...
     dir: logs/arch/sweeps/${now:%Y-%m-%d_%H-%M-%S}
     subdir: ${hydra:runtime.choices.model}/job${hydra.job.num}_${hydra.job.override_dirname}
   output_subdir: hydra_configs
