@@ -7,6 +7,10 @@ module:
   hidden_ff_features: 1024
   num_heads: 8  # Must divide d_model; head_dim = 32 (even, for RoPE)
   num_layers: 6  # ~5.37M params, matching tds_conv_ctc / lstm_ctc (~5.2-5.3M)
+  window_size: null  # Per-layer windowed attention (in 125 Hz frames); null = off
+  window_padding: null  # Left context per window; null = attention_window - 1, or 0
+  causal: false  # Mask attention to future frames
+  attention_window: null  # Per-layer causal lookback in frames (incl. current); null = unbounded
 
 datamodule:
   _target_: emg2qwerty.lightning.WindowedEMGDataModule
