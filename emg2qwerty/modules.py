@@ -305,3 +305,131 @@ class LSTMEncoder(nn.Module):
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         outputs, _ = self.lstm(inputs)  # (T, N, num_features) -> (T, N, hidden)
         return outputs
+
+
+class RotaryPositionalEmbedding(nn.Module):
+    """Rotary positional embedding (RoPE, Su et al. 2021) applied to attention
+    queries or keys. Consecutive halves of each head's features are rotated
+    pairwise by a position-dependent angle, so the query-key dot product
+    depends only on the relative offset between time steps.
+
+    Args:
+        head_dim (int): Per-head feature dimension. Must be even.
+        base (float): Base of the geometric frequency progression.
+            (default: 10000.0)
+    """
+
+    def __init__(self, head_dim: int, base: float = 10000.0) -> None:
+        super().__init__()
+        assert head_dim % 2 == 0, "head_dim must be even for RoPE"
+        inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        """Rotates ``inputs`` of shape (N, num_heads, T, head_dim)."""
+        T = inputs.shape[-2]
+        positions = torch.arange(T, device=inputs.device, dtype=self.inv_freq.dtype)
+        angles = torch.outer(positions, self.inv_freq)  # (T, head_dim // 2)
+        angles = torch.cat([angles, angles], dim=-1)  # (T, head_dim)
+        cos = angles.cos().to(inputs.dtype)
+        sin = angles.sin().to(inputs.dtype)
+
+        x1, x2 = inputs.chunk(2, dim=-1)
+        rotated = torch.cat([-x2, x1], dim=-1)
+        return inputs * cos + rotated * sin
+
+
+class RoPETransformerEncoderLayer(nn.Module):
+    """A pre-LayerNorm transformer encoder layer whose self-attention applies
+    rotary positional embeddings to queries and keys. Inputs and outputs are
+    of shape (T, N, d_model).
+
+    Args:
+        d_model (int): Input and output feature dimension.
+        num_heads (int): Number of attention heads. Must divide ``d_model``.
+        dim_feedforward (int): Hidden size of the feedforward block.
+        dropout (float): Dropout applied to attention weights and to each
+            residual branch. (default: 0.1)
+    """
+
+    def __init__(
+        self, d_model: int, num_heads: int, dim_feedforward: int, dropout: float = 0.1
+    ) -> None:
+        super().__init__()
+        assert d_model % num_heads == 0, "num_heads must evenly divide d_model"
+        self.num_heads = num_heads
+        self.head_dim = d_model // num_heads
+        self.dropout = dropout
+
+        self.attn_norm = nn.LayerNorm(d_model)
+        self.qkv_proj = nn.Linear(d_model, 3 * d_model)
+        self.out_proj = nn.Linear(d_model, d_model)
+        self.rope = RotaryPositionalEmbedding(self.head_dim)
+        self.attn_dropout = nn.Dropout(dropout)
+
+        self.ff_norm = nn.LayerNorm(d_model)
+        self.ff = nn.Sequential(
+            nn.Linear(d_model, dim_feedforward),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(dim_feedforward, d_model),
+            nn.Dropout(dropout),
+        )
+
+    def _self_attention(self, inputs: torch.Tensor) -> torch.Tensor:
+        T, N, d_model = inputs.shape
+        qkv = self.qkv_proj(inputs)  # (T, N, 3 * d_model)
+        qkv = qkv.view(T, N, 3, self.num_heads, self.head_dim)
+        q, k, v = qkv.permute(2, 1, 3, 0, 4)  # 3 x (N, num_heads, T, head_dim)
+
+        q, k = self.rope(q), self.rope(k)
+        attn = nn.functional.scaled_dot_product_attention(
+            q, k, v, dropout_p=self.dropout if self.training else 0.0
+        )  # (N, num_heads, T, head_dim)
+
+        attn = attn.permute(2, 0, 1, 3).reshape(T, N, d_model)
+        return self.attn_dropout(self.out_proj(attn))
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        x = inputs + self._self_attention(self.attn_norm(inputs))
+        return x + self.ff(self.ff_norm(x))  # (T, N, d_model)
+
+
+class RoPETransformerEncoder(nn.Module):
+    """A stack of `RoPETransformerEncoderLayer` blocks followed by a final
+    LayerNorm, which pre-LN layers need since they leave the residual stream
+    unnormalized. Inputs and outputs are of shape (T, N, d_model). Applies no
+    temporal padding or downsampling, so T is preserved.
+
+    Args:
+        d_model (int): Input and output feature dimension.
+        num_heads (int): Number of attention heads per layer.
+        dim_feedforward (int): Hidden size of each feedforward block.
+        num_layers (int): Number of encoder layers.
+        dropout (float): Dropout rate within each layer. (default: 0.1)
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        num_heads: int,
+        dim_feedforward: int,
+        num_layers: int,
+        dropout: float = 0.1,
+    ) -> None:
+        super().__init__()
+        self.layers = nn.Sequential(
+            *[
+                RoPETransformerEncoderLayer(
+                    d_model=d_model,
+                    num_heads=num_heads,
+                    dim_feedforward=dim_feedforward,
+                    dropout=dropout,
+                )
+                for _ in range(num_layers)
+            ]
+        )
+        self.norm = nn.LayerNorm(d_model)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        return self.norm(self.layers(inputs))  # (T, N, d_model)
