@@ -6,10 +6,8 @@ from emg2qwerty.modules import RoPETransformerEncoder
 
 def _encoder(
     num_layers: int = 3,
-    causal: bool = False,
-    attention_window: int | None = None,
-    window_size: int | None = None,
-    window_padding: int | None = None,
+    attention_window: tuple[int, int] = (3, 0),
+    window_size: int = 7,
 ) -> RoPETransformerEncoder:
     torch.manual_seed(0)
     encoder = RoPETransformerEncoder(
@@ -17,13 +15,25 @@ def _encoder(
         num_heads=2,
         dim_feedforward=32,
         num_layers=num_layers,
-        causal=causal,
         attention_window=attention_window,
         window_size=window_size,
-        window_padding=window_padding,
     )
     encoder.eval()
     return encoder
+
+
+def _full_sequence_reference(
+    encoder: RoPETransformerEncoder, x: torch.Tensor
+) -> torch.Tensor:
+    """Runs the encoder's layers over the full sequence without windowing,
+    using a plain band mask: step t attends to steps t - L through t + R."""
+    L, R = encoder.attention_window
+    steps = torch.arange(x.shape[0])
+    lag = steps[:, None] - steps[None, :]
+    mask = (lag <= L) & (lag >= -R)
+    for layer in encoder.layers:
+        x = layer(x, mask)
+    return encoder.norm(x)
 
 
 def _perturbed(x: torch.Tensor, steps: slice | int) -> torch.Tensor:
@@ -34,9 +44,23 @@ def _perturbed(x: torch.Tensor, steps: slice | int) -> torch.Tensor:
     return x
 
 
-@pytest.mark.parametrize("attention_window", [None, 4])
-def test_causal_encoder_ignores_future(attention_window: int | None) -> None:
-    encoder = _encoder(causal=True, attention_window=attention_window)
+@pytest.mark.parametrize("T", [1, 7, 23, 31])
+@pytest.mark.parametrize("window_size", [1, 3, 7, 40])
+@pytest.mark.parametrize("attention_window", [(3, 0), (0, 2), (3, 2), (0, 0)])
+def test_windowed_encoder_matches_full_sequence(
+    T: int, window_size: int, attention_window: tuple[int, int]
+) -> None:
+    encoder = _encoder(attention_window=attention_window, window_size=window_size)
+    x = torch.randn(T, 2, 16)
+    with torch.no_grad():
+        out = encoder(x)
+        assert not out.isnan().any()
+        expected = _full_sequence_reference(encoder, x)
+        torch.testing.assert_close(out, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_encoder_ignores_future() -> None:
+    encoder = _encoder()
     x = torch.randn(20, 2, 16)
     with torch.no_grad():
         torch.testing.assert_close(
@@ -45,60 +69,24 @@ def test_causal_encoder_ignores_future(attention_window: int | None) -> None:
 
 
 def test_attention_window_bounds_receptive_field() -> None:
-    num_layers, k = 3, 4
-    receptive_field = num_layers * (k - 1) + 1  # 10
-    encoder = _encoder(num_layers, causal=True, attention_window=k)
-    x = torch.randn(30, 2, 16)
-    t = 25
-    oldest = t - receptive_field + 1
+    num_layers, L, R = 3, 3, 2
+    encoder = _encoder(num_layers, attention_window=(L, R))
+    x = torch.randn(40, 2, 16)
+    t = 20
+    oldest, newest = t - num_layers * L, t + num_layers * R  # 11, 26
     with torch.no_grad():
         out = encoder(x)[t]
         # Steps just outside the receptive field have no effect...
-        torch.testing.assert_close(out, encoder(_perturbed(x, slice(oldest)))[t])
-        # ...while the oldest step inside it does
+        outside = encoder(
+            _perturbed(_perturbed(x, slice(oldest)), slice(newest + 1, None))
+        )
+        torch.testing.assert_close(out, outside[t])
+        # ...while the furthest steps inside it on either side do
         assert not torch.allclose(out, encoder(_perturbed(x, oldest))[t])
+        assert not torch.allclose(out, encoder(_perturbed(x, newest))[t])
 
 
-def test_attention_window_requires_causal() -> None:
+@pytest.mark.parametrize("attention_window", [(3,), (3, 0, 1), (-1, 0)])
+def test_invalid_attention_window(attention_window: tuple[int, ...]) -> None:
     with pytest.raises(AssertionError):
-        _encoder(causal=False, attention_window=4)
-
-
-@pytest.mark.parametrize("T", [1, 7, 23, 31])
-@pytest.mark.parametrize("window_size", [3, 7, 40])
-def test_windowed_causal_encoder_matches_full_sequence(
-    T: int, window_size: int
-) -> None:
-    # Default window_padding (attention_window - 1) is exact when re-windowing
-    # per layer, regardless of depth or of window_size < attention_window.
-    full = _encoder(causal=True, attention_window=4)
-    windowed = _encoder(causal=True, attention_window=4, window_size=window_size)
-    assert windowed.window_padding == 3
-    x = torch.randn(T, 2, 16)
-    with torch.no_grad():
-        out = windowed(x)
-        assert not out.isnan().any()
-        torch.testing.assert_close(out, full(x), atol=1e-5, rtol=1e-5)
-
-
-@pytest.mark.parametrize("causal", [False, True])
-def test_single_window_matches_full_sequence(causal: bool) -> None:
-    # One window covering the input: the zero-filled left context must be
-    # fully masked out for the outputs to match.
-    full = _encoder(causal=causal)
-    windowed = _encoder(causal=causal, window_size=13, window_padding=4)
-    x = torch.randn(13, 2, 16)
-    with torch.no_grad():
-        torch.testing.assert_close(windowed(x), full(x), atol=1e-5, rtol=1e-5)
-
-
-def test_non_causal_windowed_context_grows_per_layer() -> None:
-    # T=16, W=4, P=2, 2 layers. Step 12 opens window [12, 16) whose chunk
-    # spans keys 10..15. Layer-1 step 10 belongs to window [8, 12), whose chunk
-    # spans 6..11, so step 6 is the earliest input that can reach step 12.
-    encoder = _encoder(num_layers=2, window_size=4, window_padding=2)
-    x = torch.randn(16, 2, 16)
-    with torch.no_grad():
-        out = encoder(x)[12]
-        torch.testing.assert_close(out, encoder(_perturbed(x, slice(6)))[12])
-        assert not torch.allclose(out, encoder(_perturbed(x, 6))[12])
+        _encoder(attention_window=attention_window)  # type: ignore[arg-type]

@@ -1,18 +1,13 @@
 # @package _global_
-# RoPE transformer with windowed attention: each layer attends within overlapping
-# chunks of window_size frames plus window_padding frames of left context, so
-# attention cost (and memory) stays bounded on full-session test inputs. Since
-# windows are re-formed per layer, context reaches back up to window_padding
-# more frames with each layer (6 * 125 frames = 6 s in total).
-# Run with: python -m emg2qwerty.train +experiment=windowed_transformer
+# Causal windowed RoPE transformer with gradient clipping and a higher LR.
+# Run with: python -m emg2qwerty.train +experiment=causal_transformer
 defaults:
   - override /model: transformer_ctc
 
 tag: causal_transformer
 module:
   window_size: 512
-  causal: true
-  attention_window: 32
+  attention_window: [31, 0]
 trainer:
   gradient_clip_val: 1.0
 optimizer:

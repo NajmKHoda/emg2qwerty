@@ -372,30 +372,17 @@ class TransformerCTCModule(CTCModule):
         hidden_ff_features: int,
         num_heads: int,
         num_layers: int,
+        attention_window: Sequence[int],
+        window_size: int,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
-        window_size: int | None = None,
-        window_padding: int | None = None,
-        causal: bool = False,
-        attention_window: int | None = None,
     ) -> None:
         super().__init__(
             optimizer=optimizer, lr_scheduler=lr_scheduler, decoder=decoder
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
-
-        encoder = RoPETransformerEncoder(
-            d_model=d_model,
-            num_heads=num_heads,
-            dim_feedforward=hidden_ff_features,
-            num_layers=num_layers,
-            causal=causal,
-            attention_window=attention_window,
-            window_size=window_size,
-            window_padding=window_padding,
-        )
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -413,7 +400,14 @@ class TransformerCTCModule(CTCModule):
             # (T, N, d_model)
             nn.Linear(in_features=num_features, out_features=d_model),
             # (T, N, d_model)
-            encoder,
+            RoPETransformerEncoder(
+                d_model=d_model,
+                num_heads=num_heads,
+                dim_feedforward=hidden_ff_features,
+                num_layers=num_layers,
+                attention_window=attention_window,
+                window_size=window_size,
+            ),
             # (T, N, num_classes)
             nn.Linear(in_features=d_model, out_features=charset().num_classes),
             nn.LogSoftmax(dim=-1),
