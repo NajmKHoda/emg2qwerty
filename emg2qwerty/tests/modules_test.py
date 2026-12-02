@@ -3,11 +3,15 @@ import torch
 
 from emg2qwerty.modules import RoPETransformerEncoder
 
+CONV_WINDOWS = [None, (2, 0), (0, 2), (2, 1)]
+
 
 def _encoder(
     num_layers: int = 3,
     attention_window: tuple[int, int] = (3, 0),
     window_size: int = 7,
+    conv_window: tuple[int, int] | None = None,
+    dropout: float = 0.1,
 ) -> RoPETransformerEncoder:
     torch.manual_seed(0)
     encoder = RoPETransformerEncoder(
@@ -17,6 +21,8 @@ def _encoder(
         num_layers=num_layers,
         attention_window=attention_window,
         window_size=window_size,
+        conv_window=conv_window,
+        dropout=dropout,
     )
     encoder.eval()
     return encoder
@@ -31,8 +37,9 @@ def _full_sequence_reference(
     steps = torch.arange(x.shape[0])
     lag = steps[:, None] - steps[None, :]
     mask = (lag <= L) & (lag >= -R)
+    valid = torch.ones(x.shape[:2], dtype=torch.bool)
     for layer in encoder.layers:
-        x = layer(x, mask)
+        x = layer(x, mask, valid)
     return encoder.norm(x)
 
 
@@ -47,10 +54,18 @@ def _perturbed(x: torch.Tensor, steps: slice | int) -> torch.Tensor:
 @pytest.mark.parametrize("T", [1, 7, 23, 31])
 @pytest.mark.parametrize("window_size", [1, 3, 7, 40])
 @pytest.mark.parametrize("attention_window", [(3, 0), (0, 2), (3, 2), (0, 0)])
+@pytest.mark.parametrize("conv_window", CONV_WINDOWS)
 def test_windowed_encoder_matches_full_sequence(
-    T: int, window_size: int, attention_window: tuple[int, int]
+    T: int,
+    window_size: int,
+    attention_window: tuple[int, int],
+    conv_window: tuple[int, int] | None,
 ) -> None:
-    encoder = _encoder(attention_window=attention_window, window_size=window_size)
+    encoder = _encoder(
+        attention_window=attention_window,
+        window_size=window_size,
+        conv_window=conv_window,
+    )
     x = torch.randn(T, 2, 16)
     with torch.no_grad():
         out = encoder(x)
@@ -59,8 +74,23 @@ def test_windowed_encoder_matches_full_sequence(
         torch.testing.assert_close(out, expected, atol=1e-5, rtol=1e-5)
 
 
-def test_encoder_ignores_future() -> None:
-    encoder = _encoder()
+@pytest.mark.parametrize("conv_window", CONV_WINDOWS)
+def test_windowed_encoder_matches_full_sequence_in_train_mode(
+    conv_window: tuple[int, int] | None,
+) -> None:
+    # No layer keeps batch statistics, so windowing stays exact in train mode
+    encoder = _encoder(attention_window=(3, 2), conv_window=conv_window, dropout=0)
+    encoder.train()
+    x = torch.randn(23, 2, 16)
+    with torch.no_grad():
+        torch.testing.assert_close(
+            encoder(x), _full_sequence_reference(encoder, x), atol=1e-5, rtol=1e-5
+        )
+
+
+@pytest.mark.parametrize("conv_window", [None, (2, 0)])
+def test_encoder_ignores_future(conv_window: tuple[int, int] | None) -> None:
+    encoder = _encoder(conv_window=conv_window)
     x = torch.randn(20, 2, 16)
     with torch.no_grad():
         torch.testing.assert_close(
@@ -68,25 +98,44 @@ def test_encoder_ignores_future() -> None:
         )
 
 
-def test_attention_window_bounds_receptive_field() -> None:
+@pytest.mark.parametrize("window_size", [1, 7, 40])
+@pytest.mark.parametrize("conv_window", CONV_WINDOWS)
+def test_receptive_field_is_bounded(
+    window_size: int, conv_window: tuple[int, int] | None
+) -> None:
+    # Checked through the gradient's support in float64 rather than by
+    # perturbing inputs: at the receptive field's edges the influence of a step
+    # is real but can fall below float32 noise from the batched chunk matmuls.
+    # Masked keys, zero padding and dropped context give exactly zero gradient.
     num_layers, L, R = 3, 3, 2
-    encoder = _encoder(num_layers, attention_window=(L, R))
-    x = torch.randn(40, 2, 16)
-    t = 20
-    oldest, newest = t - num_layers * L, t + num_layers * R  # 11, 26
-    with torch.no_grad():
-        out = encoder(x)[t]
-        # Steps just outside the receptive field have no effect...
-        outside = encoder(
-            _perturbed(_perturbed(x, slice(oldest)), slice(newest + 1, None))
-        )
-        torch.testing.assert_close(out, outside[t])
-        # ...while the furthest steps inside it on either side do
-        assert not torch.allclose(out, encoder(_perturbed(x, oldest))[t])
-        assert not torch.allclose(out, encoder(_perturbed(x, newest))[t])
+    Lc, Rc = conv_window or (0, 0)
+    encoder = _encoder(
+        num_layers,
+        attention_window=(L, R),
+        window_size=window_size,
+        conv_window=conv_window,
+    ).double()
+    x = torch.randn(50, 2, 16, dtype=torch.float64, requires_grad=True)
+    t = 25
+    # A random projection: the plain sum of a LayerNorm output is constant
+    out = encoder(x)[t, 0]
+    (out @ torch.randn_like(out)).backward()
+    assert x.grad is not None
+    influence = x.grad[:, 0].abs().amax(dim=-1)  # (T,)
+    assert not x.grad[:, 1].any()  # batch elements stay independent
+
+    reached = influence.nonzero().squeeze(-1)
+    oldest, newest = t - num_layers * (L + Lc), t + num_layers * (R + Rc)
+    assert reached.min() == oldest and reached.max() == newest
 
 
 @pytest.mark.parametrize("attention_window", [(3,), (3, 0, 1), (-1, 0)])
 def test_invalid_attention_window(attention_window: tuple[int, ...]) -> None:
     with pytest.raises(AssertionError):
         _encoder(attention_window=attention_window)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("conv_window", [(3,), (3, 0, 1), (0, -1)])
+def test_invalid_conv_window(conv_window: tuple[int, ...]) -> None:
+    with pytest.raises(AssertionError):
+        _encoder(conv_window=conv_window)  # type: ignore[arg-type]

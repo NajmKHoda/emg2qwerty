@@ -4,12 +4,9 @@ module:
   in_features: 528  # freq * channels = (n_fft // 2 + 1) * 16
   mlp_features: [384]
   d_model: 256  # Linear projection from 2 * mlp_features[-1] = 768
-  hidden_ff_features: 1024
+  hidden_ff_features: 1728
   num_heads: 8  # Must divide d_model; head_dim = 32 (even, for RoPE)
-  num_layers: 6  # ~5.37M params, matching tds_conv_ctc / lstm_ctc (~5.2-5.3M)
-  # Per-layer (left, right) attention span in 125 Hz frames. [31, 0] is causal
-  # with 32 frames incl. the current one, matching tds_conv_ctc kernel_width;
-  # total receptive field 6 * 31 + 1 = 187 frames
+  num_layers: 4
   attention_window: [31, 0]
   window_size: 250  # Frames per attention window (2 s); affects cost, not output
 

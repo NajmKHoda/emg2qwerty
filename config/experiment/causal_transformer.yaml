@@ -6,9 +6,7 @@ defaults:
 
 tag: causal_transformer
 module:
-  window_size: 512
+  window_size: 128
   attention_window: [31, 0]
 trainer:
   gradient_clip_val: 1.0
-optimizer:
-  lr: 2e-3
