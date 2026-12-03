@@ -308,7 +308,7 @@ class LSTMEncoder(nn.Module):
         hidden_features: int,
         bidirectional: bool,
         num_layers: int,
-        dropout: float = 0.0
+        dropout: float = 0.0,
     ) -> None:
         super().__init__()
 
@@ -318,21 +318,23 @@ class LSTMEncoder(nn.Module):
 
         self.num_layers = num_layers
         self.input_norm = nn.LayerNorm(num_features)
-        
+
         lstm_layers = []
         for i in range(num_layers):
             input_features = num_features if i == 0 else layer_features
-            lstm_layers.append(nn.LSTM(
-                input_size=input_features,
-                hidden_size=hidden_features,
-                bidirectional=bidirectional
-            ))
+            lstm_layers.append(
+                nn.LSTM(
+                    input_size=input_features,
+                    hidden_size=hidden_features,
+                    bidirectional=bidirectional,
+                )
+            )
         self.lstm_layers = nn.ModuleList(lstm_layers)
 
         norm_layers = [nn.LayerNorm(layer_features) for _ in range(num_layers)]
         self.norm_layers = nn.ModuleList(norm_layers)
 
-        self.has_dropout = (dropout > 0.0)
+        self.has_dropout = dropout > 0.0
         if self.has_dropout:
             dropout_layers = [nn.Dropout(dropout) for _ in range(num_layers)]
             self.dropout_layers = nn.ModuleList(dropout_layers)
@@ -420,12 +422,20 @@ class RoPETransformerEncoderLayer(nn.Module):
     """
 
     def __init__(
-        self, d_model: int, num_heads: int, dim_feedforward: int, dropout: float = 0.1
+        self,
+        d_model: int,
+        num_heads: int,
+        dim_feedforward: int,
+        window_size: int,
+        dropout: float = 0.1,
     ) -> None:
         super().__init__()
         assert d_model % num_heads == 0, "num_heads must evenly divide d_model"
+        assert window_size > 0, "window_size must be positive"
+
         self.num_heads = num_heads
         self.head_dim = d_model // num_heads
+        self.window_size = window_size
         self.dropout = dropout
 
         self.attn_norm = nn.LayerNorm(d_model)
@@ -443,37 +453,40 @@ class RoPETransformerEncoderLayer(nn.Module):
             nn.Dropout(dropout),
         )
 
-    def _self_attention(
-        self, inputs: torch.Tensor, attn_mask: torch.Tensor | None = None
-    ) -> torch.Tensor:
+    def _self_attention(self, inputs: torch.Tensor) -> torch.Tensor:
         T, N, d_model = inputs.shape
-        qkv = self.qkv_proj(inputs)  # (T, N, 3 * d_model)
-        qkv = qkv.view(T, N, 3, self.num_heads, self.head_dim)
-        q, k, v = qkv.permute(2, 1, 3, 0, 4)  # 3 x (N, num_heads, T, head_dim)
+
+        W = self.window_size
+        num_windows = -(-T // W)  # ceil(T/W)
+        padding = W * num_windows - T
+
+        inputs = inputs.transpose(0, -1)  # (d_model, N, T)
+        inputs = F.pad(inputs, (0, padding))  # (d_model, N, W*num_windows)
+        inputs = inputs.transpose(0, -1)  # (W*num_windows, N, d_model)
+        inputs = inputs.reshape(W, N * num_windows, d_model)
+
+        qkv = self.qkv_proj(inputs)  # (W, N*num_windows, 3 * d_model)
+        qkv = qkv.view(W, N * num_windows, 3, self.num_heads, self.head_dim)
+        q, k, v = qkv.permute(
+            2, 1, 3, 0, 4
+        )  # 3 x (N*num_windows, num_heads, W, head_dim)
 
         q, k = self.rope(q), self.rope(k)
         attn = nn.functional.scaled_dot_product_attention(
             q,
             k,
             v,
-            attn_mask=attn_mask,
             dropout_p=self.dropout if self.training else 0.0,
-        )  # (N, num_heads, T, head_dim)
+        )  # (N*num_windows, num_heads, W, head_dim)
 
-        attn = attn.permute(2, 0, 1, 3).reshape(T, N, d_model)
+        attn = attn.permute(2, 0, 1, 3).reshape(W, N * num_windows, d_model)
+        attn = attn.reshape(W * num_windows, N, d_model)
+        attn = attn[:-padding]
+
         return self.attn_dropout(self.out_proj(attn))
 
-    def forward(
-        self,
-        inputs: torch.Tensor,
-        attn_mask: torch.Tensor | None = None,
-        valid_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """``attn_mask`` is an optional boolean tensor broadcastable to
-        (N, num_heads, T_query, T_key), True where attention is allowed.
-        ``valid_mask`` is unused here; it is accepted so that encoders can call
-        this layer and `RoPEConformerEncoderLayer` the same way."""
-        x = inputs + self._self_attention(self.attn_norm(inputs), attn_mask)
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        x = inputs + self._self_attention(self.attn_norm(inputs))
         return x + self.ff(self.ff_norm(x))  # (T, N, d_model)
 
 
@@ -512,17 +525,9 @@ class ConformerConvModule(nn.Module):
         self.pointwise_out = nn.Linear(d_model, d_model)
         self.dropout = nn.Dropout(dropout)
 
-    def forward(
-        self, inputs: torch.Tensor, valid_mask: torch.Tensor | None = None
-    ) -> torch.Tensor:
-        """``valid_mask`` is an optional boolean tensor of shape (T, N), True at
-        steps inside the sequence. Other steps are zeroed before the depthwise
-        convolution, as zero padding past the sequence edges would be."""
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         L, R = self.conv_window
         x = self.glu(self.pointwise_in(self.norm(inputs)))  # (T, N, d_model)
-        if valid_mask is not None:
-            x = x * valid_mask[..., None]
-
         x = x.permute(1, 2, 0)  # (N, d_model, T)
         x = self.depthwise(F.pad(x, (L, R)))
         x = x.permute(2, 0, 1)  # (T, N, d_model)
@@ -552,6 +557,7 @@ class RoPEConformerEncoderLayer(RoPETransformerEncoderLayer):
         d_model: int,
         num_heads: int,
         dim_feedforward: int,
+        window_size: int,
         conv_window: Sequence[int],
         dropout: float = 0.1,
     ) -> None:
@@ -559,68 +565,18 @@ class RoPEConformerEncoderLayer(RoPETransformerEncoderLayer):
             d_model=d_model,
             num_heads=num_heads,
             dim_feedforward=dim_feedforward,
+            window_size=window_size,
             dropout=dropout,
         )
         self.conv = ConformerConvModule(d_model, conv_window, dropout)
 
-    def forward(
-        self,
-        inputs: torch.Tensor,
-        attn_mask: torch.Tensor | None = None,
-        valid_mask: torch.Tensor | None = None,
-    ) -> torch.Tensor:
-        """``attn_mask`` is as in `RoPETransformerEncoderLayer`; ``valid_mask``
-        is as in `ConformerConvModule`."""
-        x = inputs + self._self_attention(self.attn_norm(inputs), attn_mask)
-        x = x + self.conv(x, valid_mask)
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        x = inputs + self._self_attention(self.attn_norm(inputs))
+        x = x + self.conv(x)
         return x + self.ff(self.ff_norm(x))  # (T, N, d_model)
 
 
 class RoPETransformerEncoder(nn.Module):
-    """A stack of `RoPETransformerEncoderLayer` blocks (or, with ``conv_window``,
-    `RoPEConformerEncoderLayer` blocks) with banded, windowed attention,
-    followed by a final LayerNorm, which pre-LN layers need since they leave
-    the residual stream unnormalized. Inputs and outputs are of shape
-    (T, N, d_model). Applies no temporal padding or downsampling, so T is
-    preserved.
-
-    ``attention_window = (L, R)`` lets step t attend to steps ``t - L`` through
-    ``t + R`` (itself always included), analogous to a convolution kernel of
-    width ``L + R + 1`` with ``R`` steps of lookahead. ``R = 0`` is causal. An
-    optional ``conv_window = (Lc, Rc)`` adds a Conformer convolution module
-    after attention in each layer, covering steps ``t - Lc`` through ``t + Rc``.
-    Each layer thus sees ``(L + Lc, R + Rc)`` steps of context (``(L, R)``
-    without a convolution), and the stack's total receptive field spans
-    ``num_layers`` times that into the past and into the future.
-
-    To bound attention cost and memory on long inputs (e.g. entire test
-    sessions), every layer runs within windows instead of over the full
-    sequence. Before each layer the sequence is split into
-    ``ceil(T / window_size)`` non-overlapping windows, each extended by the
-    layer's left and right context. All chunks run through the layer as one
-    batch of ``num_windows * N``, the outputs at the context positions are
-    dropped, and the windows are stitched back together before the next layer.
-    A window step's convolution reads attention outputs up to ``Lc``/``Rc``
-    steps away, which in turn attend up to ``L``/``R`` steps further, all inside
-    the chunk; the truncated attention at the chunk edges only reaches context
-    positions, which are dropped. So the output is identical to running each
-    layer over the full sequence. Steps outside the sequence are zero-filled,
-    masked out of attention, and zeroed again before each convolution.
-
-    Args:
-        d_model (int): Input and output feature dimension.
-        num_heads (int): Number of attention heads per layer.
-        dim_feedforward (int): Hidden size of each feedforward block.
-        num_layers (int): Number of encoder layers.
-        attention_window (tuple): ``(L, R)``, the number of steps to the left
-            and to the right of each step that it may attend to per layer.
-        window_size (int): Number of output steps per attention window.
-        conv_window (tuple, optional): ``(Lc, Rc)``, the number of steps to the
-            left and to the right of each step covered by each layer's
-            convolution module. ``None`` builds plain transformer layers.
-            (default: None)
-        dropout (float): Dropout rate within each layer. (default: 0.1)
-    """
 
     def __init__(
         self,
@@ -628,29 +584,13 @@ class RoPETransformerEncoder(nn.Module):
         num_heads: int,
         dim_feedforward: int,
         num_layers: int,
-        attention_window: Sequence[int],
         window_size: int,
         conv_window: Sequence[int] | None = None,
         dropout: float = 0.1,
     ) -> None:
         super().__init__()
-        assert len(attention_window) == 2, "attention_window must be (L, R)"
-        left, right = (int(n) for n in attention_window)
-        assert left >= 0 and right >= 0, "attention_window must be non-negative"
         assert window_size > 0, "window_size must be positive"
-        self.attention_window = (left, right)
         self.window_size = window_size
-
-        self.conv_window: tuple[int, int] | None = None
-        self.context = self.attention_window
-        if conv_window is not None:
-            assert len(conv_window) == 2, "conv_window must be (L, R)"
-            conv_left, conv_right = (int(n) for n in conv_window)
-            assert (
-                conv_left >= 0 and conv_right >= 0
-            ), "conv_window must be non-negative"
-            self.conv_window = (conv_left, conv_right)
-            self.context = (left + conv_left, right + conv_right)
 
         def make_layer() -> nn.Module:
             if self.conv_window is None:
@@ -658,92 +598,21 @@ class RoPETransformerEncoder(nn.Module):
                     d_model=d_model,
                     num_heads=num_heads,
                     dim_feedforward=dim_feedforward,
+                    window_size=window_size,
                     dropout=dropout,
                 )
             return RoPEConformerEncoderLayer(
                 d_model=d_model,
                 num_heads=num_heads,
                 dim_feedforward=dim_feedforward,
+                window_size=window_size,
                 conv_window=self.conv_window,
                 dropout=dropout,
             )
 
-        # ModuleList (not Sequential) so the masks can be threaded through;
-        # state_dict keys ("layers.<i>....") are identical either way.
-        self.layers = nn.ModuleList([make_layer() for _ in range(num_layers)])
-        self.norm = nn.LayerNorm(d_model)
-
-    @property
-    def receptive_field(self) -> tuple[int, int]:
-        """``(past, future)``: how many steps before and after step t the
-        stack's output at t depends on."""
-        L, R = self.context
-        return len(self.layers) * L, len(self.layers) * R
+        self.layers = nn.Sequential(
+            *(make_layer() for _ in range(num_layers)), nn.LayerNorm(d_model)
+        )
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        T, N, _ = inputs.shape  # (T, N, d_model)
-        W = self.window_size
-        L, _ = self.context
-        num_windows = -(-T // W)  # ceil(T / W)
-        tail_pad = num_windows * W - T  # fills out the last window
-
-        valid = self._valid_mask(T, N, tail_pad, inputs.device)
-        attn_mask = self._attention_mask(valid)
-        valid_mask = valid.T  # (chunk_len, num_windows * N)
-        x = inputs
-        for layer in self.layers:
-            chunks = self._to_chunks(x, num_windows, tail_pad)
-            # (L + W + R, num_windows * N, C), with (L, R) = self.context
-            chunks = layer(chunks, attn_mask, valid_mask)
-            windows = chunks[L:][:W]  # drop left and right context
-            x = self._from_chunks(windows, num_windows, N)[:T]
-        return self.norm(x)  # (T, N, d_model)
-
-    def _to_chunks(
-        self, x: torch.Tensor, num_windows: int, tail_pad: int
-    ) -> torch.Tensor:
-        """(T, N, C) -> (L + W + R, num_windows * N, C), window-major in dim 1,
-        where ``(L, R) = self.context``."""
-        W = self.window_size
-        L, R = self.context
-        _, N, C = x.shape
-        x = F.pad(x, (0, 0, 0, 0, L, tail_pad + R))  # (L + num_windows*W + R, N, C)
-        x = x.unfold(0, L + W + R, W)  # (num_windows, N, C, L + W + R)
-        return x.permute(3, 0, 1, 2).reshape(L + W + R, num_windows * N, C)
-
-    def _from_chunks(self, x: torch.Tensor, num_windows: int, N: int) -> torch.Tensor:
-        """(W, num_windows * N, C) -> (num_windows * W, N, C)."""
-        W = x.shape[0]
-        x = x.reshape(W, num_windows, N, -1).transpose(0, 1)
-        return x.reshape(num_windows * W, N, -1)
-
-    def _valid_mask(
-        self, T: int, N: int, tail_pad: int, device: torch.device
-    ) -> torch.Tensor:
-        """Boolean mask of shape (num_windows * N, chunk_len), True at chunk
-        steps that lie inside the sequence rather than being zero-filled."""
-        W = self.window_size
-        L, R = self.context
-        valid = torch.ones(T, dtype=torch.bool, device=device)
-        valid = F.pad(valid, (L, tail_pad + R), value=False)
-        valid = valid.unfold(0, L + W + R, W)  # (num_windows, chunk_len)
-        # Repeat each window's row N times to match the window-major chunk order
-        return valid.repeat_interleave(N, dim=0)
-
-    def _attention_mask(self, valid: torch.Tensor) -> torch.Tensor:
-        """Boolean mask of shape (num_windows * N, 1, chunk_len, chunk_len), True
-        where attention is allowed: within ``attention_window`` of the query and
-        not onto zero-filled steps outside the sequence. ``valid`` is the output
-        of `_valid_mask`."""
-        L, R = self.attention_window
-        chunk_len = valid.shape[1]
-
-        steps = torch.arange(chunk_len, device=valid.device)
-        lag = steps[:, None] - steps[None, :]  # query - key: > 0 means key is past
-        band = (lag <= L) & (lag >= -R)
-
-        mask = band & valid[:, None, None, :]
-        # A zero-filled query can otherwise end up with no allowed keys, giving
-        # NaNs that leak into real steps through the value matmul. Letting every
-        # step attend to itself avoids that; real queries never see masked keys.
-        return mask | torch.eye(chunk_len, dtype=torch.bool, device=valid.device)
+        return self.layers(inputs)
