@@ -24,8 +24,10 @@ from emg2qwerty.metrics import CharacterErrorRates
 from emg2qwerty.modules import (
     LSTMEncoder,
     MultiBandRotationInvariantMLP,
+    RoPETransformerEncoder,
     SpectrogramNorm,
     TDSConvEncoder,
+    TrimTime,
 )
 from emg2qwerty.transforms import Transform
 
@@ -356,4 +358,124 @@ class LSTMCTCModule(CTCModule):
                 in_features=lstm_out_features, out_features=charset().num_classes
             ),
             nn.LogSoftmax(dim=-1),
+        )
+
+
+class TransformerCTCModule(CTCModule):
+    NUM_BANDS: ClassVar[int] = 2
+    ELECTRODE_CHANNELS: ClassVar[int] = 16
+
+    def __init__(
+        self,
+        in_features: int,
+        mlp_features: Sequence[int],
+        d_model: int,
+        hidden_ff_features: int,
+        num_heads: int,
+        num_layers: int,
+        attention_window: Sequence[int],
+        window_size: int,
+        optimizer: DictConfig,
+        lr_scheduler: DictConfig,
+        decoder: DictConfig,
+    ) -> None:
+        super().__init__(
+            optimizer=optimizer, lr_scheduler=lr_scheduler, decoder=decoder
+        )
+
+        num_features = self.NUM_BANDS * mlp_features[-1]
+
+        encoder = RoPETransformerEncoder(
+            d_model=d_model,
+            num_heads=num_heads,
+            dim_feedforward=hidden_ff_features,
+            num_layers=num_layers,
+            attention_window=attention_window,
+            window_size=window_size,
+        )
+
+        # Model
+        # inputs: (T, N, bands=2, electrode_channels=16, freq)
+        self.model = nn.Sequential(
+            # (T, N, bands=2, C=16, freq)
+            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            # (T, N, bands=2, mlp_features[-1])
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+            # (T, N, num_features)
+            nn.Flatten(start_dim=2),
+            # (T, N, d_model)
+            nn.Linear(in_features=num_features, out_features=d_model),
+            # (T, N, d_model)
+            encoder,
+            # (T, N, num_classes)
+            nn.Linear(in_features=d_model, out_features=charset().num_classes),
+            nn.LogSoftmax(dim=-1),
+            # (T - past - future, N, num_classes): drops steps lacking full
+            # context. Last, so existing checkpoints' state_dict keys still match.
+            TrimTime(*encoder.receptive_field),
+        )
+
+
+class ConformerCTCModule(CTCModule):
+    NUM_BANDS: ClassVar[int] = 2
+    ELECTRODE_CHANNELS: ClassVar[int] = 16
+
+    def __init__(
+        self,
+        in_features: int,
+        mlp_features: Sequence[int],
+        d_model: int,
+        hidden_ff_features: int,
+        num_heads: int,
+        num_layers: int,
+        attention_window: Sequence[int],
+        conv_window: Sequence[int],
+        window_size: int,
+        optimizer: DictConfig,
+        lr_scheduler: DictConfig,
+        decoder: DictConfig,
+    ) -> None:
+        super().__init__(
+            optimizer=optimizer, lr_scheduler=lr_scheduler, decoder=decoder
+        )
+
+        num_features = self.NUM_BANDS * mlp_features[-1]
+
+        encoder = RoPETransformerEncoder(
+            d_model=d_model,
+            num_heads=num_heads,
+            dim_feedforward=hidden_ff_features,
+            num_layers=num_layers,
+            attention_window=attention_window,
+            window_size=window_size,
+            conv_window=conv_window,
+        )
+
+        # Model
+        # inputs: (T, N, bands=2, electrode_channels=16, freq)
+        self.model = nn.Sequential(
+            # (T, N, bands=2, C=16, freq)
+            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            # (T, N, bands=2, mlp_features[-1])
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+            # (T, N, num_features)
+            nn.Flatten(start_dim=2),
+            # (T, N, d_model)
+            nn.Linear(in_features=num_features, out_features=d_model),
+            # (T, N, d_model)
+            encoder,
+            # (T, N, num_classes)
+            nn.Linear(in_features=d_model, out_features=charset().num_classes),
+            nn.LogSoftmax(dim=-1),
+            # (T - past - future, N, num_classes): drops steps lacking full
+            # context. Last, so existing checkpoints' state_dict keys still match.
+            TrimTime(*encoder.receptive_field),
         )

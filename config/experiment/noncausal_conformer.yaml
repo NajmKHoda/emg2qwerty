@@ -1,0 +1,20 @@
+# @package _global_
+# Non-causal windowed RoPE conformer.
+# Run with: python -m emg2qwerty.train +experiment=noncausal_conformer
+defaults:
+  - override /model: conformer_ctc
+
+tag: noncausal_conformer
+module:
+  window_size: 128
+  attention_window: [11, 11]
+  conv_window: [4, 4]
+  num_layers: 4
+  hidden_ff_features: 1344
+trainer:
+  gradient_clip_val: 1.0
+optimizer:
+  lr: 1e-3
+lr_scheduler:
+  scheduler:
+    warmup_epochs: 5
