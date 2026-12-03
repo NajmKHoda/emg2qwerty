@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from emg2qwerty.modules import RoPETransformerEncoder
+from emg2qwerty.modules import RoPETransformerEncoder, TrimTime
 
 CONV_WINDOWS = [None, (2, 0), (0, 2), (2, 1)]
 
@@ -127,6 +127,7 @@ def test_receptive_field_is_bounded(
     reached = influence.nonzero().squeeze(-1)
     oldest, newest = t - num_layers * (L + Lc), t + num_layers * (R + Rc)
     assert reached.min() == oldest and reached.max() == newest
+    assert encoder.receptive_field == (t - oldest, newest - t)
 
 
 @pytest.mark.parametrize("attention_window", [(3,), (3, 0, 1), (-1, 0)])
@@ -139,3 +140,15 @@ def test_invalid_attention_window(attention_window: tuple[int, ...]) -> None:
 def test_invalid_conv_window(conv_window: tuple[int, ...]) -> None:
     with pytest.raises(AssertionError):
         _encoder(conv_window=conv_window)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("left,right", [(0, 0), (3, 0), (0, 2), (3, 2)])
+def test_trim_time(left: int, right: int) -> None:
+    x = torch.randn(10, 2, 4)
+    stop = 10 - right
+    torch.testing.assert_close(TrimTime(left, right)(x), x[left:stop])
+
+
+def test_trim_time_rejects_negative() -> None:
+    with pytest.raises(AssertionError):
+        TrimTime(-1, 0)

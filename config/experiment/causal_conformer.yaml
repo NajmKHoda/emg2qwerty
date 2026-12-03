@@ -1,5 +1,5 @@
 # @package _global_
-# Causal windowed RoPE conformer with gradient clipping and a higher LR.
+# Causal windowed RoPE conformer.
 # Run with: python -m emg2qwerty.train +experiment=causal_conformer
 defaults:
   - override /model: conformer_ctc
@@ -9,5 +9,12 @@ module:
   window_size: 128
   attention_window: [22, 0]
   conv_window: [9, 0]
+  num_layers: 4
+  hidden_ff_features: 1344
 trainer:
   gradient_clip_val: 1.0
+optimizer:
+  lr: 1e-3
+lr_scheduler:
+  scheduler:
+    warmup_epochs: 5

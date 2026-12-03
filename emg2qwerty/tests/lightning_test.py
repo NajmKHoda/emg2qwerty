@@ -10,7 +10,12 @@ from omegaconf import DictConfig, OmegaConf
 from torch import nn
 
 from emg2qwerty.charset import charset
-from emg2qwerty.lightning import CTCModule, TDSConvCTCModule
+from emg2qwerty.lightning import (
+    ConformerCTCModule,
+    CTCModule,
+    TDSConvCTCModule,
+    TransformerCTCModule,
+)
 
 
 FREQ = 3
@@ -126,6 +131,71 @@ def test_tds_rebuilds_from_hparams():
     """Mirrors `load_from_checkpoint`: hparams alone rebuild the module."""
     module = _tds_module()
     rebuilt = TDSConvCTCModule(**module.hparams)
+    rebuilt.load_state_dict(module.state_dict(), strict=True)
+
+
+def _attention_module(kind: str) -> CTCModule:
+    """Small causal transformer/conformer: receptive field 2 x (3 + 2) = 10
+    past frames for the conformer, 2 x 3 = 6 for the transformer."""
+    kwargs = dict(
+        in_features=FREQ * ELECTRODE_CHANNELS,
+        mlp_features=[8],
+        d_model=16,
+        hidden_ff_features=32,
+        num_heads=2,
+        num_layers=2,
+        attention_window=[3, 0],
+        window_size=7,
+        optimizer=OPTIMIZER,
+        lr_scheduler=LR_SCHEDULER,
+        decoder=DECODER,
+    )
+    torch.manual_seed(0)
+    if kind == "conformer":
+        return ConformerCTCModule(conv_window=[2, 0], **kwargs)
+    return TransformerCTCModule(**kwargs)
+
+
+ATTENTION_RECEPTIVE_FIELDS = {"transformer": 6, "conformer": 10}
+
+
+@pytest.mark.parametrize("kind", ["transformer", "conformer"])
+def test_attention_output_drops_receptive_field(kind: str):
+    module = _attention_module(kind)
+    T_in = 40
+    emissions = module(torch.randn(T_in, 2, 2, ELECTRODE_CHANNELS, FREQ))
+    past = ATTENTION_RECEPTIVE_FIELDS[kind]
+    assert emissions.shape == (T_in - past, 2, charset().num_classes)
+
+
+@pytest.mark.parametrize("kind", ["transformer", "conformer"])
+def test_attention_kept_frames_have_full_context(kind: str):
+    """Every kept output frame sees its whole receptive field inside the input,
+    so prepending earlier input (as a session's preceding data would be at
+    test time) leaves the kept outputs unchanged."""
+    module = _attention_module(kind).eval()
+    x = torch.randn(30, 2, 2, ELECTRODE_CHANNELS, FREQ)
+    extra = torch.randn(9, 2, 2, ELECTRODE_CHANNELS, FREQ)
+    with torch.no_grad():
+        short = module(x)
+        long = module(torch.cat([extra, x]))
+    n_extra = len(extra)
+    torch.testing.assert_close(long[n_extra:], short, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("kind", ["transformer", "conformer"])
+def test_attention_step_with_variable_lengths(kind: str):
+    module = _attention_module(kind)
+    batch = _make_batch(input_lengths=[40, 33], target_lengths=[5, 3])
+    loss = module.training_step(batch)
+    assert torch.isfinite(loss)
+    loss.backward()
+
+
+@pytest.mark.parametrize("kind", ["transformer", "conformer"])
+def test_attention_rebuilds_from_hparams(kind: str):
+    module = _attention_module(kind)
+    rebuilt = type(module)(**module.hparams)
     rebuilt.load_state_dict(module.state_dict(), strict=True)
 
 

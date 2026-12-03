@@ -27,6 +27,7 @@ from emg2qwerty.modules import (
     RoPETransformerEncoder,
     SpectrogramNorm,
     TDSConvEncoder,
+    TrimTime,
 )
 from emg2qwerty.transforms import Transform
 
@@ -384,6 +385,15 @@ class TransformerCTCModule(CTCModule):
 
         num_features = self.NUM_BANDS * mlp_features[-1]
 
+        encoder = RoPETransformerEncoder(
+            d_model=d_model,
+            num_heads=num_heads,
+            dim_feedforward=hidden_ff_features,
+            num_layers=num_layers,
+            attention_window=attention_window,
+            window_size=window_size,
+        )
+
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.model = nn.Sequential(
@@ -400,17 +410,13 @@ class TransformerCTCModule(CTCModule):
             # (T, N, d_model)
             nn.Linear(in_features=num_features, out_features=d_model),
             # (T, N, d_model)
-            RoPETransformerEncoder(
-                d_model=d_model,
-                num_heads=num_heads,
-                dim_feedforward=hidden_ff_features,
-                num_layers=num_layers,
-                attention_window=attention_window,
-                window_size=window_size,
-            ),
+            encoder,
             # (T, N, num_classes)
             nn.Linear(in_features=d_model, out_features=charset().num_classes),
             nn.LogSoftmax(dim=-1),
+            # (T - past - future, N, num_classes): drops steps lacking full
+            # context. Last, so existing checkpoints' state_dict keys still match.
+            TrimTime(*encoder.receptive_field),
         )
 
 
@@ -439,6 +445,16 @@ class ConformerCTCModule(CTCModule):
 
         num_features = self.NUM_BANDS * mlp_features[-1]
 
+        encoder = RoPETransformerEncoder(
+            d_model=d_model,
+            num_heads=num_heads,
+            dim_feedforward=hidden_ff_features,
+            num_layers=num_layers,
+            attention_window=attention_window,
+            window_size=window_size,
+            conv_window=conv_window,
+        )
+
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
         self.model = nn.Sequential(
@@ -455,16 +471,11 @@ class ConformerCTCModule(CTCModule):
             # (T, N, d_model)
             nn.Linear(in_features=num_features, out_features=d_model),
             # (T, N, d_model)
-            RoPETransformerEncoder(
-                d_model=d_model,
-                num_heads=num_heads,
-                dim_feedforward=hidden_ff_features,
-                num_layers=num_layers,
-                attention_window=attention_window,
-                window_size=window_size,
-                conv_window=conv_window,
-            ),
+            encoder,
             # (T, N, num_classes)
             nn.Linear(in_features=d_model, out_features=charset().num_classes),
             nn.LogSoftmax(dim=-1),
+            # (T - past - future, N, num_classes): drops steps lacking full
+            # context. Last, so existing checkpoints' state_dict keys still match.
+            TrimTime(*encoder.receptive_field),
         )

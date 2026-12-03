@@ -308,6 +308,32 @@ class LSTMEncoder(nn.Module):
         return outputs
 
 
+class TrimTime(nn.Module):
+    """Drops the first ``left`` and last ``right`` steps of a (T, N, ...)
+    tensor.
+
+    Placed after a length-preserving encoder with ``left``/``right`` set to its
+    receptive field, this keeps only the steps whose full context lies inside
+    the input, as the unpadded convolutions of `TDSConvEncoder` do. CTC then
+    scores no steps whose context ran past the window edges, and
+    `CTCModule._step` shrinks the emission lengths to match.
+
+    Args:
+        left (int): Number of leading steps to drop.
+        right (int): Number of trailing steps to drop.
+    """
+
+    def __init__(self, left: int, right: int) -> None:
+        super().__init__()
+        assert left >= 0 and right >= 0, "trim amounts must be non-negative"
+        self.left = left
+        self.right = right
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        start, stop = self.left, inputs.shape[0] - self.right
+        return inputs[start:stop]  # (T - left - right, N, ...)
+
+
 class RotaryPositionalEmbedding(nn.Module):
     """Rotary positional embedding (RoPE, Su et al. 2021) applied to attention
     queries or keys. Consecutive halves of each head's features are rotated
@@ -606,6 +632,13 @@ class RoPETransformerEncoder(nn.Module):
         # state_dict keys ("layers.<i>....") are identical either way.
         self.layers = nn.ModuleList([make_layer() for _ in range(num_layers)])
         self.norm = nn.LayerNorm(d_model)
+
+    @property
+    def receptive_field(self) -> tuple[int, int]:
+        """``(past, future)``: how many steps before and after step t the
+        stack's output at t depends on."""
+        L, R = self.context
+        return len(self.layers) * L, len(self.layers) * R
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         T, N, _ = inputs.shape  # (T, N, d_model)
