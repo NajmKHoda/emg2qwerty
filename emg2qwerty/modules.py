@@ -276,6 +276,16 @@ class TDSConvEncoder(nn.Module):
                 ]
             )
         self.tds_conv_blocks = nn.Sequential(*tds_conv_blocks)
+        self.num_conv_blocks = len(block_channels)
+        self.kernel_width = kernel_width
+
+    @property
+    def receptive_field(self) -> tuple[int, int]:
+        """``(past, future)``: how many steps before and after step t the
+        encoder's output at t depends on. The unpadded convolutions align each
+        output with the last step of its window, so ``past`` is also how much
+        the encoder shrinks T."""
+        return self.num_conv_blocks * (self.kernel_width - 1), 0
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         return self.tds_conv_blocks(inputs)  # (T, N, num_features)
@@ -293,19 +303,49 @@ class LSTMEncoder(nn.Module):
     """
 
     def __init__(
-        self, num_features: int, hidden_size: int, bidirectional: bool, num_layers: int
+        self,
+        num_features: int,
+        hidden_features: int,
+        bidirectional: bool,
+        num_layers: int,
+        dropout: float = 0.0
     ) -> None:
         super().__init__()
-        self.lstm = nn.LSTM(
-            input_size=num_features,
-            hidden_size=hidden_size,
-            bidirectional=bidirectional,
-            num_layers=num_layers,
-        )
+
+        layer_features = hidden_features
+        if bidirectional:
+            layer_features *= 2
+
+        self.num_layers = num_layers
+        self.input_norm = nn.LayerNorm(num_features)
+        
+        lstm_layers = []
+        for i in range(num_layers):
+            input_features = num_features if i == 0 else layer_features
+            lstm_layers.append(nn.LSTM(
+                input_size=input_features,
+                hidden_size=hidden_features,
+                bidirectional=bidirectional
+            ))
+        self.lstm_layers = nn.ModuleList(lstm_layers)
+
+        norm_layers = [nn.LayerNorm(layer_features) for _ in range(num_layers)]
+        self.norm_layers = nn.ModuleList(norm_layers)
+
+        self.has_dropout = (dropout > 0.0)
+        if self.has_dropout:
+            dropout_layers = [nn.Dropout(dropout) for _ in range(num_layers)]
+            self.dropout_layers = nn.ModuleList(dropout_layers)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        outputs, _ = self.lstm(inputs)  # (T, N, num_features) -> (T, N, hidden)
-        return outputs
+        x = self.input_norm(inputs)
+        for i in range(self.num_layers):
+            x, _ = self.lstm_layers[i](x)
+            x = self.norm_layers[i](x)
+            if self.has_dropout:
+                x = self.dropout_layers[i](x)
+
+        return x
 
 
 class TrimTime(nn.Module):

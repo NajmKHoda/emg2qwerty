@@ -320,6 +320,8 @@ class LSTMCTCModule(CTCModule):
         lstm_layers: int,
         lstm_hidden_features: int,
         bidirectional_lstm: bool,
+        left_padding: int,
+        hop_length: int,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
@@ -329,9 +331,88 @@ class LSTMCTCModule(CTCModule):
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
-        lstm_out_features = (
-            2 * lstm_hidden_features if bidirectional_lstm else lstm_hidden_features
+        lstm_out_features = lstm_hidden_features
+        if bidirectional_lstm:
+            lstm_out_features *= 2
+
+        # Model
+        # inputs: (T, N, bands=2, electrode_channels=16, freq)
+        self.model = nn.Sequential(
+            # (T, N, bands=2, C=16, freq)
+            SpectrogramNorm(channels=self.NUM_BANDS * self.ELECTRODE_CHANNELS),
+            # (T, N, bands=2, mlp_features[-1])
+            MultiBandRotationInvariantMLP(
+                in_features=in_features,
+                mlp_features=mlp_features,
+                num_bands=self.NUM_BANDS,
+            ),
+
+            # (T, N, num_features)
+            nn.Flatten(start_dim=2),
+            # (T, N, lstm_out_features)
+            LSTMEncoder(
+                num_features=num_features,
+                hidden_features=lstm_hidden_features,
+                bidirectional=bidirectional_lstm,
+                num_layers=lstm_layers
+            ),
+
+            # (T, N, lstm_hidden_features)
+            nn.Linear(
+                in_features=lstm_out_features,
+                out_features=charset().num_classes
+            ),
+            nn.LogSoftmax(dim=-1),
+
+            # Avoid emitting contextual time steps
+            TrimTime(left_padding // hop_length, 0),
         )
+
+
+class TDSLSTMCTCModule(CTCModule):
+    """`TDSConvEncoder` for local feature extraction followed by an
+    `LSTMEncoder` for longer-range sequence modelling.
+
+    The TDS encoder is causal and unpadded, so it already drops its
+    ``receptive_field[0]`` leading steps; only the remainder of the left
+    contextual padding, if any, is trimmed from the output.
+    """
+
+    NUM_BANDS: ClassVar[int] = 2
+    ELECTRODE_CHANNELS: ClassVar[int] = 16
+
+    def __init__(
+        self,
+        in_features: int,
+        mlp_features: Sequence[int],
+        block_channels: Sequence[int],
+        kernel_width: int,
+        lstm_layers: int,
+        lstm_hidden_features: int,
+        bidirectional_lstm: bool,
+        left_padding: int,
+        hop_length: int,
+        dropout: float,
+        optimizer: DictConfig,
+        lr_scheduler: DictConfig,
+        decoder: DictConfig,
+    ) -> None:
+        super().__init__(
+            optimizer=optimizer, lr_scheduler=lr_scheduler, decoder=decoder
+        )
+
+        num_features = self.NUM_BANDS * mlp_features[-1]
+        lstm_out_features = lstm_hidden_features
+        if bidirectional_lstm:
+            lstm_out_features *= 2
+
+        tds_encoder = TDSConvEncoder(
+            num_features=num_features,
+            block_channels=block_channels,
+            kernel_width=kernel_width,
+        )
+        # Padding steps not already consumed by the TDS receptive field
+        trim = max(0, left_padding // hop_length - tds_encoder.receptive_field[0])
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -346,18 +427,24 @@ class LSTMCTCModule(CTCModule):
             ),
             # (T, N, num_features)
             nn.Flatten(start_dim=2),
-            # (T, N, lstm_out_features)
+            # (T - tds_past, N, num_features)
+            tds_encoder,
+            # (T - tds_past, N, lstm_out_features)
             LSTMEncoder(
                 num_features=num_features,
-                hidden_size=lstm_hidden_features,
+                hidden_features=lstm_hidden_features,
                 bidirectional=bidirectional_lstm,
                 num_layers=lstm_layers,
+                dropout=dropout
             ),
-            # (T, N, lstm_hidden_features)
+            # (T - tds_past, N, num_classes)
             nn.Linear(
                 in_features=lstm_out_features, out_features=charset().num_classes
             ),
             nn.LogSoftmax(dim=-1),
+            # (T - tds_past - trim, N, num_classes): drops steps still covering
+            # the window's left contextual padding.
+            TrimTime(trim, 0),
         )
 
 
