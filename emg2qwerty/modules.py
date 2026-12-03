@@ -308,7 +308,7 @@ class LSTMEncoder(nn.Module):
         hidden_features: int,
         bidirectional: bool,
         num_layers: int,
-        dropout: float = 0.0
+        dropout: float = 0.0,
     ) -> None:
         super().__init__()
 
@@ -318,21 +318,23 @@ class LSTMEncoder(nn.Module):
 
         self.num_layers = num_layers
         self.input_norm = nn.LayerNorm(num_features)
-        
+
         lstm_layers = []
         for i in range(num_layers):
             input_features = num_features if i == 0 else layer_features
-            lstm_layers.append(nn.LSTM(
-                input_size=input_features,
-                hidden_size=hidden_features,
-                bidirectional=bidirectional
-            ))
+            lstm_layers.append(
+                nn.LSTM(
+                    input_size=input_features,
+                    hidden_size=hidden_features,
+                    bidirectional=bidirectional,
+                )
+            )
         self.lstm_layers = nn.ModuleList(lstm_layers)
 
         norm_layers = [nn.LayerNorm(layer_features) for _ in range(num_layers)]
         self.norm_layers = nn.ModuleList(norm_layers)
 
-        self.has_dropout = (dropout > 0.0)
+        self.has_dropout = dropout > 0.0
         if self.has_dropout:
             dropout_layers = [nn.Dropout(dropout) for _ in range(num_layers)]
             self.dropout_layers = nn.ModuleList(dropout_layers)

@@ -346,7 +346,6 @@ class LSTMCTCModule(CTCModule):
                 mlp_features=mlp_features,
                 num_bands=self.NUM_BANDS,
             ),
-
             # (T, N, num_features)
             nn.Flatten(start_dim=2),
             # (T, N, lstm_out_features)
@@ -354,16 +353,13 @@ class LSTMCTCModule(CTCModule):
                 num_features=num_features,
                 hidden_features=lstm_hidden_features,
                 bidirectional=bidirectional_lstm,
-                num_layers=lstm_layers
+                num_layers=lstm_layers,
             ),
-
             # (T, N, lstm_hidden_features)
             nn.Linear(
-                in_features=lstm_out_features,
-                out_features=charset().num_classes
+                in_features=lstm_out_features, out_features=charset().num_classes
             ),
             nn.LogSoftmax(dim=-1),
-
             # Avoid emitting contextual time steps
             TrimTime(left_padding // hop_length, 0),
         )
@@ -435,7 +431,7 @@ class TDSLSTMCTCModule(CTCModule):
                 hidden_features=lstm_hidden_features,
                 bidirectional=bidirectional_lstm,
                 num_layers=lstm_layers,
-                dropout=dropout
+                dropout=dropout,
             ),
             # (T - tds_past, N, num_classes)
             nn.Linear(
