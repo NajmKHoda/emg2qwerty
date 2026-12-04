@@ -163,6 +163,35 @@ class ChannelSubset:
 
 
 @dataclass
+class Resample:
+    """Resamples a signal from ``orig_freq`` to ``new_freq`` Hz along the time
+    dimension using ``torchaudio.functional.resample`` (band-limited sinc
+    interpolation). When downsampling, this low-pass filters at the new Nyquist
+    frequency, so content above ``new_freq / 2`` is removed rather than aliased
+    into the remaining band, which naive decimation (``x[::k]``) would do.
+
+    The input must be of shape (T, ...), e.g. (T, bands, C) right after
+    ``ToTensor()``, and the returned tensor is of shape
+    (ceil(T * new_freq / orig_freq), ...). Identity when the rates are equal.
+
+    Args:
+        orig_freq (int): Sampling rate of the input signal in Hz.
+        new_freq (int): Sampling rate to resample to in Hz.
+    """
+
+    orig_freq: int
+    new_freq: int
+
+    def __post_init__(self) -> None:
+        assert self.orig_freq > 0 and self.new_freq > 0
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        x = tensor.movedim(0, -1)  # (T, ...) -> (..., T)
+        x = torchaudio.functional.resample(x, self.orig_freq, self.new_freq)
+        return x.movedim(-1, 0)  # (..., T) -> (T, ...)
+
+
+@dataclass
 class TemporalAlignmentJitter:
     """Applies a temporal jittering augmentation that randomly jitters the
     alignment of left and right EMG data by up to ``max_offset`` timesteps.
