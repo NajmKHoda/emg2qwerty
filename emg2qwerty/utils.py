@@ -42,3 +42,10 @@ def cpus_per_task(gpus_per_node: int, tasks_per_node: int, num_workers: int) -> 
         return num_workers + 1
     else:
         return (num_workers + 1) * gpus_per_task
+
+
+def eval_expr(expr: str) -> Any:
+    """Evaluates a small arithmetic expression from a config, e.g.
+    ``${eval:'(32 // ${downsample_factor} + 1) * 16'}``. Only literals,
+    operators and ``min``/``max``/``round`` are available (no builtins)."""
+    return eval(expr, {"__builtins__": {}}, {"min": min, "max": max, "round": round})

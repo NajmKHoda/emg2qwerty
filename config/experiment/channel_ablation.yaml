@@ -1,0 +1,32 @@
+# @package _global_
+# Electrode-channel ablation on the TDS conv baseline: keeps `num_channels`
+# evenly spaced electrodes per band (same positions on both wrists) and zeroes
+# the rest, in train, val and test alike.
+# Run with:
+#   python -m emg2qwerty.train +experiment=channel_ablation --multirun \
+#     channel_subset.num_channels=16,8,4,2,1
+
+defaults:
+  - override /model: tds_conv_ctc
+
+channel_subset:
+  _target_: emg2qwerty.transforms.ChannelSubset
+  num_channels: 8
+
+tag: channels${channel_subset.num_channels}
+
+transforms:
+  train:
+    - ${to_tensor}
+    - ${channel_subset}
+    - ${band_rotation}
+    - ${temporal_jitter}
+    - ${logspec}
+    - ${specaug}
+
+  val:
+    - ${to_tensor}
+    - ${channel_subset}
+    - ${logspec}
+
+  test: ${transforms.val}

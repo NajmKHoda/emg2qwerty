@@ -1,0 +1,64 @@
+# @package _global_
+# Sampling-rate ablation on the TDS conv baseline: resamples the 2 kHz EMG to
+# 2000 / downsample_factor Hz (anti-aliased, see `Resample`) in train, val and
+# test alike, so only content below the new Nyquist frequency reaches the model.
+# Run with:
+#   python -m emg2qwerty.train +experiment=sampling_rate_ablation --multirun \
+#     downsample_factor=1,2,4,8
+#
+# Everything else is held fixed in time/Hz units, so bandwidth is the only
+# variable. `downsample_factor` must divide 16 for this to hold exactly:
+# - Windows and padding (`datamodule`) and `temporal_jitter` stay in 2 kHz
+#   samples: windowing happens before the transforms, and resampling is placed
+#   after the jitter.
+# - `n_fft` and `hop_length` scale by 1/factor: the STFT window stays 32 ms and
+#   the frame rate stays 125 Hz, so `time_mask_param` (frames), the TDS receptive
+#   field, and the number of frames per window are unchanged. Bins stay 31.25 Hz
+#   wide; there are just fewer of them (33, 17, 9, 5 for factors 1, 2, 4, 8).
+# - `freq_mask_param` scales with the bin count (4, 2, 2, 2) to keep masks a
+#   similar fraction of the spectrum. torchaudio draws mask widths from
+#   0..param-1 bins, so it is floored at 2: a param of 1 would never mask
+#   anything and silently disable frequency masking at low rates. With few bins
+#   one masked bin is a larger fraction (mean 4.5% of the spectrum per mask at
+#   2 kHz vs 10% at 250 Hz). `module.in_features` follows the bin count.
+# downsample_factor=1 reproduces the baseline exactly (Resample is identity).
+
+defaults:
+  - override /model: tds_conv_ctc
+
+downsample_factor: 1
+sampling_rate: ${eval:'2000 // ${downsample_factor}'}
+num_freq_bins: ${eval:'64 // ${downsample_factor} // 2 + 1'}
+
+tag: fs${sampling_rate}
+
+resample:
+  _target_: emg2qwerty.transforms.Resample
+  orig_freq: 2000
+  new_freq: ${sampling_rate}
+
+logspec:
+  n_fft: ${eval:'64 // ${downsample_factor}'}
+  hop_length: ${eval:'16 // ${downsample_factor}'}
+
+specaug:
+  freq_mask_param: ${eval:'max(2, round(4 * ${num_freq_bins} / 33))'}
+
+module:
+  in_features: ${eval:'${num_freq_bins} * 16'}
+
+transforms:
+  train:
+    - ${to_tensor}
+    - ${band_rotation}
+    - ${temporal_jitter}
+    - ${resample}
+    - ${logspec}
+    - ${specaug}
+
+  val:
+    - ${to_tensor}
+    - ${resample}
+    - ${logspec}
+
+  test: ${transforms.val}

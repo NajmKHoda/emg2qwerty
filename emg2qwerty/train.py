@@ -22,6 +22,12 @@ from emg2qwerty.transforms import Transform
 
 log = logging.getLogger(__name__)
 
+# Arithmetic in configs, for values derived from a swept knob (e.g. spectrogram
+# and model sizes from `downsample_factor` in the sampling-rate experiment).
+# Registered at import, not under `__main__`, because Submitit jobs import this
+# module in a fresh process and resolve their configs there.
+OmegaConf.register_new_resolver("eval", utils.eval_expr, replace=True)
+
 
 @hydra.main(version_base=None, config_path="../config", config_name="base")
 def main(config: DictConfig):
