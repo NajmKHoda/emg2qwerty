@@ -417,6 +417,11 @@ class RoPETransformerEncoderLayer(nn.Module):
         d_model (int): Input and output feature dimension.
         num_heads (int): Number of attention heads. Must divide ``d_model``.
         dim_feedforward (int): Hidden size of the feedforward block.
+        window_size (int): Self-attention runs within non-overlapping windows
+            of this many steps; the last window is zero-padded and the padded
+            steps are masked out as keys.
+        causal (bool): If True, each step attends only to itself and earlier
+            steps of its window.
         dropout (float): Dropout applied to attention weights and to each
             residual branch. (default: 0.1)
     """
@@ -427,6 +432,7 @@ class RoPETransformerEncoderLayer(nn.Module):
         num_heads: int,
         dim_feedforward: int,
         window_size: int,
+        causal: bool,
         dropout: float = 0.1,
     ) -> None:
         super().__init__()
@@ -436,6 +442,7 @@ class RoPETransformerEncoderLayer(nn.Module):
         self.num_heads = num_heads
         self.head_dim = d_model // num_heads
         self.window_size = window_size
+        self.causal = causal
         self.dropout = dropout
 
         self.attn_norm = nn.LayerNorm(d_model)
@@ -453,6 +460,33 @@ class RoPETransformerEncoderLayer(nn.Module):
             nn.Dropout(dropout),
         )
 
+    def _attention_mask(
+        self, T: int, N: int, num_windows: int, device: torch.device
+    ) -> torch.Tensor | None:
+        """Boolean mask (True = attend) of shape broadcastable to
+        (N * num_windows, num_heads, W, W), or None if nothing is masked.
+
+        Keys past ``T`` (the zero padding that fills out the last window) are
+        always masked; if ``self.causal``, keys after the query are masked too.
+        Every query row keeps at least its window's first key, which is always
+        valid, so no row is fully masked.
+        """
+        W = self.window_size
+        padding = W * num_windows - T
+        mask: torch.Tensor | None = None
+
+        if padding > 0:
+            positions = torch.arange(W * num_windows, device=device)
+            valid = (positions < T).view(num_windows, W)  # (num_windows, W)
+            # Batch index b = n * num_windows + w, matching _self_attention.
+            mask = valid.expand(N, num_windows, W).reshape(N * num_windows, 1, 1, W)
+
+        if self.causal:
+            causal = torch.ones(W, W, dtype=torch.bool, device=device).tril()
+            mask = causal if mask is None else mask & causal  # (.., W, W)
+
+        return mask
+
     def _self_attention(self, inputs: torch.Tensor) -> torch.Tensor:
         T, N, d_model = inputs.shape
 
@@ -460,28 +494,29 @@ class RoPETransformerEncoderLayer(nn.Module):
         num_windows = -(-T // W)  # ceil(T/W)
         padding = W * num_windows - T
 
-        inputs = inputs.transpose(0, -1)  # (d_model, N, T)
-        inputs = F.pad(inputs, (0, padding))  # (d_model, N, W*num_windows)
-        inputs = inputs.transpose(0, -1)  # (W*num_windows, N, d_model)
-        inputs = inputs.reshape(W, N * num_windows, d_model)
+        # Split time into non-overlapping windows, folded into the batch dim.
+        x = F.pad(inputs, (0, 0, 0, 0, 0, padding))  # (num_windows*W, N, d_model)
+        x = x.view(num_windows, W, N, d_model)
+        x = x.permute(2, 0, 1, 3)  # (N, num_windows, W, d_model)
+        x = x.reshape(N * num_windows, W, d_model)
 
-        qkv = self.qkv_proj(inputs)  # (W, N*num_windows, 3 * d_model)
-        qkv = qkv.view(W, N * num_windows, 3, self.num_heads, self.head_dim)
-        q, k, v = qkv.permute(
-            2, 1, 3, 0, 4
-        )  # 3 x (N*num_windows, num_heads, W, head_dim)
+        qkv = self.qkv_proj(x)  # (N*num_windows, W, 3 * d_model)
+        qkv = qkv.view(N * num_windows, W, 3, self.num_heads, self.head_dim)
+        q, k, v = qkv.permute(2, 0, 3, 1, 4)  # 3 x (N*nw, num_heads, W, head_dim)
 
         q, k = self.rope(q), self.rope(k)
-        attn = nn.functional.scaled_dot_product_attention(
+        attn = F.scaled_dot_product_attention(
             q,
             k,
             v,
+            attn_mask=self._attention_mask(T, N, num_windows, inputs.device),
             dropout_p=self.dropout if self.training else 0.0,
         )  # (N*num_windows, num_heads, W, head_dim)
 
-        attn = attn.permute(2, 0, 1, 3).reshape(W, N * num_windows, d_model)
-        attn = attn.reshape(W * num_windows, N, d_model)
-        attn = attn[:-padding]
+        # Undo the windowing back to time-first.
+        attn = attn.transpose(1, 2).reshape(N, num_windows, W, d_model)
+        attn = attn.permute(1, 2, 0, 3)  # (num_windows, W, N, d_model)
+        attn = attn.reshape(num_windows * W, N, d_model)[:T]  # (T, N, d_model)
 
         return self.attn_dropout(self.out_proj(attn))
 
@@ -558,6 +593,7 @@ class RoPEConformerEncoderLayer(RoPETransformerEncoderLayer):
         num_heads: int,
         dim_feedforward: int,
         window_size: int,
+        causal: bool,
         conv_window: Sequence[int],
         dropout: float = 0.1,
     ) -> None:
@@ -566,6 +602,7 @@ class RoPEConformerEncoderLayer(RoPETransformerEncoderLayer):
             num_heads=num_heads,
             dim_feedforward=dim_feedforward,
             window_size=window_size,
+            causal=causal,
             dropout=dropout,
         )
         self.conv = ConformerConvModule(d_model, conv_window, dropout)
@@ -584,8 +621,9 @@ class RoPETransformerEncoder(nn.Module):
         num_heads: int,
         dim_feedforward: int,
         num_layers: int,
+        causal: bool,
         window_size: int,
-        conv_window: Sequence[int] | None = None,
+        conv_window: Sequence[int] | None,
         dropout: float = 0.1,
     ) -> None:
         super().__init__()
@@ -593,12 +631,13 @@ class RoPETransformerEncoder(nn.Module):
         self.window_size = window_size
 
         def make_layer() -> nn.Module:
-            if self.conv_window is None:
+            if conv_window is None:
                 return RoPETransformerEncoderLayer(
                     d_model=d_model,
                     num_heads=num_heads,
                     dim_feedforward=dim_feedforward,
                     window_size=window_size,
+                    causal=causal,
                     dropout=dropout,
                 )
             return RoPEConformerEncoderLayer(
@@ -606,7 +645,8 @@ class RoPETransformerEncoder(nn.Module):
                 num_heads=num_heads,
                 dim_feedforward=dim_feedforward,
                 window_size=window_size,
-                conv_window=self.conv_window,
+                conv_window=conv_window,
+                causal=causal,
                 dropout=dropout,
             )
 

@@ -1,0 +1,8 @@
+# @package _global_
+# TDS convolution (baseline) model
+# Run with: python -m emg2qwerty.train +experiment=tds_conv
+
+defaults:
+  - override /model: tds_conv_ctc
+
+tag: tds_conv

@@ -456,8 +456,11 @@ class ConformerCTCModule(CTCModule):
         hidden_ff_features: int,
         num_heads: int,
         num_layers: int,
-        conv_window: Sequence[int] | None,
+        causal: bool,
         window_size: int,
+        conv_window: Sequence[int] | None,
+        left_padding: int,
+        hop_length: int,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
@@ -467,16 +470,6 @@ class ConformerCTCModule(CTCModule):
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
-
-        encoder = RoPETransformerEncoder(
-            d_model=d_model,
-            num_heads=num_heads,
-            dim_feedforward=hidden_ff_features,
-            num_layers=num_layers,
-            attention_window=attention_window,
-            window_size=window_size,
-            conv_window=conv_window,
-        )
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -494,8 +487,20 @@ class ConformerCTCModule(CTCModule):
             # (T, N, d_model)
             nn.Linear(in_features=num_features, out_features=d_model),
             # (T, N, d_model)
-            encoder,
+            RoPETransformerEncoder(
+                d_model=d_model,
+                num_heads=num_heads,
+                dim_feedforward=hidden_ff_features,
+                num_layers=num_layers,
+                causal=causal,
+                window_size=window_size,
+                conv_window=conv_window,
+            ),
             # (T, N, num_classes)
             nn.Linear(in_features=d_model, out_features=charset().num_classes),
-            nn.LogSoftmax(dim=-1)
+            nn.LogSoftmax(dim=-1),
+            # (T - left_padding // hop_length, N, num_classes): drops the
+            # window's left contextual padding, which has no labels, as
+            # `LSTMCTCModule` does. Those steps still serve as context above.
+            TrimTime(left_padding // hop_length, 0),
         )
