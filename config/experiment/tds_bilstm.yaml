@@ -1,0 +1,17 @@
+# @package _global_
+# TDS conv front-end (local features) feeding a BiLSTM (long-range context).
+# Run with: python -m emg2qwerty.train +experiment=tds_bilstm
+defaults:
+  - override /model: tds_lstm_ctc
+
+tag: tds_bilstm
+module:
+  bidirectional_lstm: true
+  block_channels: [24, 24]
+  kernel_width: 64
+  lstm_layers: 2
+  lstm_hidden_features: 194  # ~5.29M params total, matching tds_conv_ctc baseline
+trainer:
+  gradient_clip_val: 1.0
+datamodule:
+  padding: [1800, 200]

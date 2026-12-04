@@ -1,10 +1,12 @@
 # @package _global_
-# LSTM-CTC with gradient-norm clipping, which shortens the all-blank CTC plateau
-# and stabilizes the recurrent dynamics. Run with:
-#   python -m emg2qwerty.train +experiment=lstm_clip
+# LSTM-CTC with gradient-norm clipping.
+# Run with: python -m emg2qwerty.train +experiment=lstm_clip
+
 defaults:
   - override /model: lstm_ctc
 
-tag: lstm_clip
+tag: lstm
 trainer:
   gradient_clip_val: 1.0
+optimizer:
+  lr: 2e-3

@@ -1,0 +1,18 @@
+# @package _global_
+# Non-causal windowed RoPE transformer.
+# Run with: python -m emg2qwerty.train +experiment=noncausal_transformer
+defaults:
+  - override /model: conformer_ctc
+
+tag: noncausal_transformer
+module:
+  causal: false
+  conv_window: null
+  hidden_ff_features: 1760
+trainer:
+  gradient_clip_val: 1.0
+optimizer:
+  lr: 1e-4
+lr_scheduler:
+  scheduler:
+    warmup_epochs: 5

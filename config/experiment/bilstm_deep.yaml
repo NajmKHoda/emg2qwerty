@@ -1,0 +1,16 @@
+# @package _global_
+# Bidirectional LSTM-CTC (can look forwards and backwards).
+# Run with: python -m emg2qwerty.train +experiment=bilstm_deep
+defaults:
+  - override /model: lstm_ctc
+
+tag: bilstm_deep
+trainer:
+  gradient_clip_val: 1.0
+optimizer:
+  lr: 2e-3
+module:
+  bidirectional_lstm: true
+  # Keeps number of parameters approx. the same
+  lstm_layers: 3
+  lstm_hidden_features: 240

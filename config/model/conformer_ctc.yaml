@@ -7,9 +7,13 @@ module:
   hidden_ff_features: 1344
   num_heads: 8  # Must divide d_model; head_dim = 32 (even, for RoPE)
   num_layers: 4
-  attention_window: [22, 0]
-  conv_window: [9, 0]
-  window_size: 250  # Frames per attention window (2 s); affects cost, not output
+  causal: true
+  # Cuts train/val samples in half so convolution learns to
+  # carry over important context between windows at test time.
+  window_size: 313
+  conv_window: [32, 0]
+  left_padding: ${datamodule.padding[0]}  # EMG samples of past context to trim
+  hop_length: ${logspec.hop_length}  # EMG samples per spectrogram frame
 
 datamodule:
   _target_: emg2qwerty.lightning.WindowedEMGDataModule

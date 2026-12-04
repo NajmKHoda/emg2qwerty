@@ -320,6 +320,8 @@ class LSTMCTCModule(CTCModule):
         lstm_layers: int,
         lstm_hidden_features: int,
         bidirectional_lstm: bool,
+        left_padding: int,
+        hop_length: int,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
@@ -329,9 +331,9 @@ class LSTMCTCModule(CTCModule):
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
-        lstm_out_features = (
-            2 * lstm_hidden_features if bidirectional_lstm else lstm_hidden_features
-        )
+        lstm_out_features = lstm_hidden_features
+        if bidirectional_lstm:
+            lstm_out_features *= 2
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -349,7 +351,7 @@ class LSTMCTCModule(CTCModule):
             # (T, N, lstm_out_features)
             LSTMEncoder(
                 num_features=num_features,
-                hidden_size=lstm_hidden_features,
+                hidden_features=lstm_hidden_features,
                 bidirectional=bidirectional_lstm,
                 num_layers=lstm_layers,
             ),
@@ -358,10 +360,20 @@ class LSTMCTCModule(CTCModule):
                 in_features=lstm_out_features, out_features=charset().num_classes
             ),
             nn.LogSoftmax(dim=-1),
+            # Avoid emitting contextual time steps
+            TrimTime(left_padding // hop_length, 0),
         )
 
 
-class TransformerCTCModule(CTCModule):
+class TDSLSTMCTCModule(CTCModule):
+    """`TDSConvEncoder` for local feature extraction followed by an
+    `LSTMEncoder` for longer-range sequence modelling.
+
+    The TDS encoder is causal and unpadded, so it already drops its
+    ``receptive_field[0]`` leading steps; only the remainder of the left
+    contextual padding, if any, is trimmed from the output.
+    """
+
     NUM_BANDS: ClassVar[int] = 2
     ELECTRODE_CHANNELS: ClassVar[int] = 16
 
@@ -369,12 +381,14 @@ class TransformerCTCModule(CTCModule):
         self,
         in_features: int,
         mlp_features: Sequence[int],
-        d_model: int,
-        hidden_ff_features: int,
-        num_heads: int,
-        num_layers: int,
-        attention_window: Sequence[int],
-        window_size: int,
+        block_channels: Sequence[int],
+        kernel_width: int,
+        lstm_layers: int,
+        lstm_hidden_features: int,
+        bidirectional_lstm: bool,
+        left_padding: int,
+        hop_length: int,
+        dropout: float,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
@@ -384,15 +398,17 @@ class TransformerCTCModule(CTCModule):
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
+        lstm_out_features = lstm_hidden_features
+        if bidirectional_lstm:
+            lstm_out_features *= 2
 
-        encoder = RoPETransformerEncoder(
-            d_model=d_model,
-            num_heads=num_heads,
-            dim_feedforward=hidden_ff_features,
-            num_layers=num_layers,
-            attention_window=attention_window,
-            window_size=window_size,
+        tds_encoder = TDSConvEncoder(
+            num_features=num_features,
+            block_channels=block_channels,
+            kernel_width=kernel_width,
         )
+        # Padding steps not already consumed by the TDS receptive field
+        trim = max(0, left_padding // hop_length - tds_encoder.receptive_field[0])
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -407,16 +423,24 @@ class TransformerCTCModule(CTCModule):
             ),
             # (T, N, num_features)
             nn.Flatten(start_dim=2),
-            # (T, N, d_model)
-            nn.Linear(in_features=num_features, out_features=d_model),
-            # (T, N, d_model)
-            encoder,
-            # (T, N, num_classes)
-            nn.Linear(in_features=d_model, out_features=charset().num_classes),
+            # (T - tds_past, N, num_features)
+            tds_encoder,
+            # (T - tds_past, N, lstm_out_features)
+            LSTMEncoder(
+                num_features=num_features,
+                hidden_features=lstm_hidden_features,
+                bidirectional=bidirectional_lstm,
+                num_layers=lstm_layers,
+                dropout=dropout,
+            ),
+            # (T - tds_past, N, num_classes)
+            nn.Linear(
+                in_features=lstm_out_features, out_features=charset().num_classes
+            ),
             nn.LogSoftmax(dim=-1),
-            # (T - past - future, N, num_classes): drops steps lacking full
-            # context. Last, so existing checkpoints' state_dict keys still match.
-            TrimTime(*encoder.receptive_field),
+            # (T - tds_past - trim, N, num_classes): drops steps still covering
+            # the window's left contextual padding.
+            TrimTime(trim, 0),
         )
 
 
@@ -432,9 +456,11 @@ class ConformerCTCModule(CTCModule):
         hidden_ff_features: int,
         num_heads: int,
         num_layers: int,
-        attention_window: Sequence[int],
-        conv_window: Sequence[int],
+        causal: bool,
         window_size: int,
+        conv_window: Sequence[int] | None,
+        left_padding: int,
+        hop_length: int,
         optimizer: DictConfig,
         lr_scheduler: DictConfig,
         decoder: DictConfig,
@@ -444,16 +470,6 @@ class ConformerCTCModule(CTCModule):
         )
 
         num_features = self.NUM_BANDS * mlp_features[-1]
-
-        encoder = RoPETransformerEncoder(
-            d_model=d_model,
-            num_heads=num_heads,
-            dim_feedforward=hidden_ff_features,
-            num_layers=num_layers,
-            attention_window=attention_window,
-            window_size=window_size,
-            conv_window=conv_window,
-        )
 
         # Model
         # inputs: (T, N, bands=2, electrode_channels=16, freq)
@@ -471,11 +487,20 @@ class ConformerCTCModule(CTCModule):
             # (T, N, d_model)
             nn.Linear(in_features=num_features, out_features=d_model),
             # (T, N, d_model)
-            encoder,
+            RoPETransformerEncoder(
+                d_model=d_model,
+                num_heads=num_heads,
+                dim_feedforward=hidden_ff_features,
+                num_layers=num_layers,
+                causal=causal,
+                window_size=window_size,
+                conv_window=conv_window,
+            ),
             # (T, N, num_classes)
             nn.Linear(in_features=d_model, out_features=charset().num_classes),
             nn.LogSoftmax(dim=-1),
-            # (T - past - future, N, num_classes): drops steps lacking full
-            # context. Last, so existing checkpoints' state_dict keys still match.
-            TrimTime(*encoder.receptive_field),
+            # (T - left_padding // hop_length, N, num_classes): drops the
+            # window's left contextual padding, which has no labels, as
+            # `LSTMCTCModule` does. Those steps still serve as context above.
+            TrimTime(left_padding // hop_length, 0),
         )

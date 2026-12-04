@@ -3,9 +3,11 @@ module:
   _target_: emg2qwerty.lightning.LSTMCTCModule
   in_features: 528  # freq * channels = (n_fft // 2 + 1) * 16
   mlp_features: [384]
-  lstm_layers: 2
-  lstm_hidden_features: 512
+  lstm_layers: 3
+  lstm_hidden_features: 415
   bidirectional_lstm: false
+  left_padding: ${datamodule.padding[0]}  # EMG samples of past context to trim
+  hop_length: ${logspec.hop_length}  # EMG samples per spectrogram frame
 
 datamodule:
   _target_: emg2qwerty.lightning.WindowedEMGDataModule
