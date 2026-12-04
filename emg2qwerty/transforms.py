@@ -121,6 +121,48 @@ class RandomBandRotation:
 
 
 @dataclass
+class ChannelSubset:
+    """Simulates a lower-density electrode band by keeping ``num_channels``
+    evenly spaced electrode channels and zeroing out the rest. By default,
+    assumes the input is of shape (..., C), e.g. (T, bands, C) right after
+    ``ToTensor()``; the same channel positions are kept on every band.
+
+    Dropped channels are zeroed rather than removed so that the model's input
+    shape (and hence its architecture and parameter count) is unchanged, and so
+    that rotation-based transforms/modules still see a ring of ``C``
+    electrodes.
+
+    Kept indices are ``floor(i * C / num_channels)`` for
+    ``i in range(num_channels)``, which is exactly every ``C // num_channels``-th
+    channel when ``num_channels`` divides ``C``.
+
+    Args:
+        num_channels (int): Number of electrode channels to keep per band.
+        channel_dim (int): The electrode channel dimension. (default: -1)
+    """
+
+    num_channels: int
+    channel_dim: int = -1
+
+    def __post_init__(self) -> None:
+        assert self.num_channels >= 1
+
+    def kept_indices(self, total_channels: int) -> list[int]:
+        assert self.num_channels <= total_channels
+        n = self.num_channels
+        return [i * total_channels // n for i in range(n)]
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        total_channels = tensor.shape[self.channel_dim]
+        mask = torch.zeros(total_channels, dtype=tensor.dtype, device=tensor.device)
+        mask[self.kept_indices(total_channels)] = 1
+        # Broadcast the mask along ``channel_dim``
+        shape = [1] * tensor.ndim
+        shape[self.channel_dim] = total_channels
+        return tensor * mask.view(shape)
+
+
+@dataclass
 class TemporalAlignmentJitter:
     """Applies a temporal jittering augmentation that randomly jitters the
     alignment of left and right EMG data by up to ``max_offset`` timesteps.
