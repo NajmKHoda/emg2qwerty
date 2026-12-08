@@ -15,6 +15,68 @@ _Last updated 2/13/2025_
     - **Q: How do we update these configuration files?** A: Note the structure of YAML files include basic key-value pairs (i.e. ```<key>: <value>```) and hierarchical structure. So, for instance, if we wanted to update the ```mlp_features``` hyperparameter of the ```TDSConvCTCModule```, we would change the value at line 5 of ```config/model/tds_conv_ctc.yaml``` (under ```module```). _Read more details [here](https://pytorch-lightning.readthedocs.io/en/1.3.8/common/lightning_cli.html)._
     - **Q: Where do we configure data splitting?** A: Refer to ```config/user/single_user.yaml```. Be careful with your edits, so that you don't accidentally move the test data into your training set.
 
+## Running Our Experiments
+
+Every experiment is a Hydra config in [`config/experiment/`](config/experiment/), selected with `+experiment=<name>`. All of them train on the required single-user split (`user=single_user`, the default) for 60 epochs on one GPU, then evaluate the best checkpoint (by `val/CER`) on the validation and test sets. The data for subject #89335547 is expected under `./data`.
+
+### Architecture comparison (task a)
+
+| Experiment | Model | Command |
+|---|---|---|
+| `tds_conv` | TDS conv baseline | `python -m emg2qwerty.train +experiment=tds_conv` |
+| `lstm` | Unidirectional LSTM | `python -m emg2qwerty.train +experiment=lstm` |
+| `bilstm` | Bidirectional LSTM | `python -m emg2qwerty.train +experiment=bilstm` |
+| `tds_lstm` | TDS conv front-end → unidirectional LSTM | `python -m emg2qwerty.train +experiment=tds_lstm` |
+| `tds_bilstm` | TDS conv front-end → BiLSTM | `python -m emg2qwerty.train +experiment=tds_bilstm` |
+| `tds_bilstm_reg` | TDS-BiLSTM + dropout 0.4, AdamW (weight decay 0.05) | `python -m emg2qwerty.train +experiment=tds_bilstm_reg` |
+| `causal_transformer` | Causal windowed RoPE transformer | `python -m emg2qwerty.train +experiment=causal_transformer` |
+| `noncausal_transformer` | Non-causal windowed RoPE transformer | `python -m emg2qwerty.train +experiment=noncausal_transformer` |
+| `causal_conformer` | Causal windowed RoPE conformer | `python -m emg2qwerty.train +experiment=causal_conformer` |
+| `noncausal_conformer` | Non-causal windowed RoPE conformer | `python -m emg2qwerty.train +experiment=noncausal_conformer` |
+
+Single runs write to `logs/arch/<model>/<YYYY-MM-DD_HH-MM-SS>_<tag>/`, where `<model>` is the underlying model config (e.g. `tds_lstm_ctc`) and `<tag>` is the experiment name.
+
+### Channel ablation (direction c)
+
+Keeps `num_channels` evenly spaced electrodes per band (same positions on both wrists) on the TDS conv baseline, in train, val and test alike. Sweep all channel counts with:
+
+```shell
+python -m emg2qwerty.train +experiment=channel_ablation --multirun \
+  channel_subset.num_channels=16,8,4,2,1
+```
+
+### Sampling-rate ablation (direction e)
+
+Anti-alias resamples the 2 kHz EMG to `2000 / downsample_factor` Hz on the TDS conv baseline, keeping the STFT window (32 ms) and frame rate (125 Hz) fixed so bandwidth is the only variable (see the comments in [`config/experiment/sampling_rate_ablation.yaml`](config/experiment/sampling_rate_ablation.yaml)). `downsample_factor` must divide 16:
+
+```shell
+python -m emg2qwerty.train +experiment=sampling_rate_ablation --multirun \
+  downsample_factor=1,2,4,8
+```
+
+A single point of a sweep can also be run without `--multirun`, e.g. `python -m emg2qwerty.train +experiment=channel_ablation channel_subset.num_channels=4`.
+
+### Common overrides and evaluation
+
+Any config value can be overridden on the command line, e.g. `trainer.max_epochs=40 batch_size=16 trainer.accelerator=cpu`. To evaluate a trained checkpoint without retraining, pass the same experiment along with the checkpoint:
+
+```shell
+python -m emg2qwerty.train +experiment=<name> \
+  checkpoint=<run_dir>/checkpoints/<best>.ckpt train=False
+```
+
+Add `decoder=ctc_beam` to decode with the 6-gram character LM instead of greedy decoding. Each run dir contains `checkpoints/` (best by `val/CER`, plus `last.ckpt`), the resolved config and CLI overrides in `hydra_configs/`, and TensorBoard logs in `lightning_logs/version_0/`.
+
+### Monitoring with TensorBoard
+
+Every logged metric (train/val loss, CER and its substitution/insertion/deletion breakdown, learning rate) is written as TensorBoard events. TensorBoard is installed with the project's requirements. Start it from the repo root, in the same environment, while training runs or afterwards:
+
+```shell
+tensorboard --logdir logs
+```
+
+Then open <http://localhost:6006>. Each run appears under its directory name, so the `<tag>` in the run name tells experiments apart. To compare only some runs, point `--logdir` at a subdirectory, e.g. `--logdir logs/arch/tds_lstm_ctc` for one model, or `--logdir logs/arch/sweeps/<YYYY-MM-DD_HH-MM-SS>` for one sweep. Add `--port <n>` if 6006 is already in use.
+
 # emg2qwerty
 [ [`Paper`](https://arxiv.org/abs/2410.20081) ] [ [`Dataset`](https://fb-ctrl-oss.s3.amazonaws.com/emg2qwerty/emg2qwerty-data-2021-08.tar.gz) ] [ [`Blog`](https://ai.meta.com/blog/open-sourcing-surface-electromyography-datasets-neurips-2024/) ] [ [`BibTeX`](#citing-emg2qwerty) ]
 
