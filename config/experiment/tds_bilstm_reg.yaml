@@ -1,19 +1,22 @@
 # @package _global_
-# TDS conv front-end (local features) feeding a BiLSTM (long-range context).
-# Run with: python -m emg2qwerty.train +experiment=tds_bilstm_dropout
+# TDS conv front-end (local features) feeding a BiLSTM (long-range context)
+# with regularization (dropout, AdamW).
+# Run with: python -m emg2qwerty.train +experiment=tds_bilstm_reg
 defaults:
   - override /model: tds_lstm_ctc
   - override /optimizer: adamw
 
-tag: tds_bilstm_dropout
+tag: tds_bilstm_reg
 module:
   bidirectional_lstm: true
   block_channels: [24, 24]
   kernel_width: 64
   lstm_layers: 2
   lstm_hidden_features: 194  # ~5.29M params total, matching tds_conv_ctc baseline
-  dropout: 0.2
+  dropout: 0.4
 trainer:
   gradient_clip_val: 1.0
+optimizer:
+  weight_decay: 5e-2
 datamodule:
   padding: [1800, 200]

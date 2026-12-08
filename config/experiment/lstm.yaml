@@ -1,6 +1,6 @@
 # @package _global_
 # LSTM-CTC with gradient-norm clipping.
-# Run with: python -m emg2qwerty.train +experiment=lstm_clip
+# Run with: python -m emg2qwerty.train +experiment=lstm
 
 defaults:
   - override /model: lstm_ctc
